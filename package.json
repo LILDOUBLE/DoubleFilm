@@ -1,6 +1,6 @@
 {
-  "name": "cinegen-desktop",
-  "productName": "CineGen",
+  "name": "doublefilm",
+  "productName": "DoubleFilm",
   "version": "1.0.19",
   "description": "AI Film Production Studio — Desktop Application",
   "private": true,

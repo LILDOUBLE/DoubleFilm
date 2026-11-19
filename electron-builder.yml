@@ -1,5 +1,5 @@
 appId: com.cinegen.desktop
-productName: CINEGEN
+productName: DoubleFilm
 directories:
   buildResources: build
   output: release
@@ -16,6 +16,15 @@ mac:
   category: public.app-category.video
   extendInfo:
     NSMicrophoneUsageDescription: CineGen uses the microphone when you start Voice Director.
+win:
+  target:
+    - nsis
+    - zip
+  icon: build/CineGen.png
+  artifactName: ${productName}-${version}-win.${ext}
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
 extraResources:
   - from: electron/splash.html
     to: splash.html
