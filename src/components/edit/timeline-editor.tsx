@@ -12,6 +12,7 @@ import { FrameChatModal, type FrameChatPlaceResult } from './frame-chat-modal';
 import { useTimelineDrag } from './use-timeline-drag';
 import {
   removeClip,
+  splitAllTracks,
   trimClip,
   moveClip,
   duplicateClips,
@@ -68,6 +69,7 @@ interface TimelineEditorProps {
   onScroll?: (scrollLeft: number) => void;
   onVaSplitChange?: (split: number) => void;
   onClipDoubleClick?: (clipId: string) => void;
+  onSnapToggle?: () => void;
   draggingAsset?: Asset | null;
   onZoomChange?: (pps: number) => void;
 }
@@ -92,6 +94,7 @@ export function TimelineEditor({
   onScroll,
   onVaSplitChange,
   onClipDoubleClick,
+  onSnapToggle,
   draggingAsset,
   onZoomChange,
 }: TimelineEditorProps) {
@@ -980,6 +983,26 @@ export function TimelineEditor({
     closeClipCtxMenu();
   }, [closeClipCtxMenu]);
 
+  const handleDuplicateAtPlayhead = useCallback(() => {
+    const selected = selectedClipIdsRef.current;
+    if (selected.size === 0) return;
+    const tl = timelineRef.current;
+    const { timeline: duped, newClipIds, draggedCopyId } = duplicateClips(tl, [...selected]);
+    if (newClipIds.length === 0) return;
+    const time = currentTimeRef.current;
+    const anchor = duped.clips.find((c) => c.id === draggedCopyId);
+    if (!anchor) return;
+    const delta = time - anchor.startTime;
+    setTimeline({
+      ...duped,
+      clips: duped.clips.map((c) => newClipIds.includes(c.id)
+        ? { ...c, startTime: Math.max(0, c.startTime + delta) }
+        : c),
+    });
+    onSelectClips(new Set(newClipIds));
+    closeClipCtxMenu();
+  }, [setTimeline, onSelectClips, closeClipCtxMenu]);
+
   const handleClipCut = useCallback(() => {
     const selected = selectedClipIdsRef.current;
     if (selected.size === 0) return;
@@ -1026,6 +1049,55 @@ export function TimelineEditor({
     if (cb.mode === 'cut') {
       clipboardRef.current = { clips: cb.clips.map((c, i) => ({ ...c, id: newIds[i] })), mode: 'copy' };
     }
+    closeClipCtxMenu();
+  }, [setTimeline, onSelectClips, closeClipCtxMenu]);
+
+  /** 剪映式"涟漪删除"：删掉片段后，同轨其后的片段整体前移补位。 */
+  const handleClipRippleDelete = useCallback(() => {
+    const selected = selectedClipIdsRef.current;
+    if (selected.size === 0) return;
+    let tl = timelineRef.current;
+    // 按轨道分组、从早到晚处理，保证每次补位计算基于最新状态
+    const removedIds = [...selected];
+    const byTrack = new Map<string, number>();
+    for (const id of removedIds) {
+      const c = tl.clips.find((x) => x.id === id);
+      if (c) byTrack.set(c.trackId, Math.min(byTrack.get(c.trackId) ?? Infinity, c.startTime));
+    }
+    for (const id of removedIds) {
+      tl = removeClip(tl, id);
+    }
+    for (const [trackId, gapStart] of byTrack) {
+      if (!Number.isFinite(gapStart)) continue;
+      const trackClips = tl.clips
+        .filter((c) => c.trackId === trackId && c.startTime >= gapStart)
+        .sort((a, b) => a.startTime - b.startTime);
+      if (trackClips.length === 0) continue;
+      // 计算删除造成的空洞宽度：取被删片段在该轨上的最晚结束时间与后继片段的关系
+      // 简化策略：从 gapStart 起，把每个后继片段向前贴到前一片段末尾（磁吸连排）
+      let cursor = gapStart;
+      const movedIds = new Set<string>();
+      for (const c of trackClips) {
+        if (movedIds.has(c.id)) continue;
+        const eff = clipEffectiveDuration(c);
+        if (c.startTime > cursor + 1e-6) {
+          const delta = cursor - c.startTime;
+          const linked = new Set<string>([c.id, ...(c.linkedClipIds ?? [])]);
+          for (const x of tl.clips) {
+            if (linked.has(x.id)) {
+              x.startTime = Math.max(0, x.startTime + delta);
+            }
+          }
+          tl = { ...tl, clips: tl.clips.map((x) => linked.has(x.id) ? { ...x, startTime: Math.max(0, x.startTime) } : x) };
+          for (const id of linked) movedIds.add(id);
+          cursor += eff;
+        } else {
+          cursor = Math.max(cursor, c.startTime + eff);
+        }
+      }
+    }
+    setTimeline({ ...tl });
+    onSelectClips(new Set());
     closeClipCtxMenu();
   }, [setTimeline, onSelectClips, closeClipCtxMenu]);
 
@@ -1968,7 +2040,7 @@ export function TimelineEditor({
     return () => window.cancelAnimationFrame(frame);
   }, [timeline.id, timeline.tracks]);
 
-  // Delete selected clips
+  // Delete selected clips（Delete=留空洞 / Shift+Delete=涟漪删除补位）
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
       if (e.key !== 'Delete' && e.key !== 'Backspace') return;
@@ -1976,6 +2048,10 @@ export function TimelineEditor({
       if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
       if (selectedClipIds.size === 0) return;
       e.preventDefault();
+      if (e.shiftKey) {
+        handleClipRippleDelete();
+        return;
+      }
       let tl = timelineRef.current;
       for (const id of selectedClipIds) {
         tl = removeClip(tl, id);
@@ -1985,7 +2061,61 @@ export function TimelineEditor({
     }
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [selectedClipIds, setTimeline, onSelectClips]);
+  }, [selectedClipIds, setTimeline, onSelectClips, handleClipRippleDelete]);
+
+  // 剪映式快捷键：Ctrl+S 吸附开关 / Ctrl+C/X/V 复制剪切粘贴 / Ctrl+D 播放头分割 / Ctrl+Alt+D 复制片段
+  useEffect(() => {
+    function handleKeyDown(e: KeyboardEvent) {
+      const tag = (e.target as HTMLElement).tagName.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      const mod = e.metaKey || e.ctrlKey;
+      const key = e.key.toLowerCase();
+      if (mod && key === 's') {
+        e.preventDefault();
+        onSnapToggle?.();
+        return;
+      }
+      if (mod && key === 'c') {
+        if (selectedClipIdsRef.current.size > 0) {
+          e.preventDefault();
+          handleClipCopy();
+        }
+        return;
+      }
+      if (mod && key === 'x') {
+        if (selectedClipIdsRef.current.size > 0) {
+          e.preventDefault();
+          handleClipCut();
+        }
+        return;
+      }
+      if (mod && key === 'v') {
+        e.preventDefault();
+        handleClipPaste();
+        return;
+      }
+      if (mod && e.altKey && key === 'd') {
+        // 复制片段并紧接在选中片段之后（剪映 Ctrl+Alt+D / PR Cmd+D）
+        e.preventDefault();
+        handleDuplicateAtPlayhead();
+        return;
+      }
+      if (mod && key === 'd') {
+        // 播放头处分割所有轨道（PR Ctrl+Shift+D 简化为 Ctrl+D）
+        e.preventDefault();
+        const tl = timelineRef.current;
+        const time = currentTimeRef.current;
+        setTimeline(splitAllTracks(tl, time));
+        return;
+      }
+      if (key === 's' && !mod) {
+        e.preventDefault();
+        onSnapToggle?.();
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [onSnapToggle, handleClipCopy, handleClipCut, handleClipPaste, handleDuplicateAtPlayhead, setTimeline]);
 
   // Cmd+L to toggle link/unlink audio
   useEffect(() => {
@@ -3339,6 +3469,13 @@ export function TimelineEditor({
             </svg>
             Delete
             <span className="clip-ctx__shortcut">⌫</span>
+          </button>
+          <button className="clip-ctx__item clip-ctx__item--danger" onClick={handleClipRippleDelete}>
+            <svg className="clip-ctx__icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M3 4h10M6 4V3a1 1 0 011-1h2a1 1 0 011 1v1M5 4v8.5a1.5 1.5 0 001.5 1.5h3a1.5 1.5 0 001.5-1.5V4M12 7l2 2-2 2" />
+            </svg>
+            Remove and Close
+            <span className="clip-ctx__shortcut">⇧⌫</span>
           </button>
           {(() => {
             const clip = timeline.clips.find((c) => c.id === clipCtxMenu?.clipId);

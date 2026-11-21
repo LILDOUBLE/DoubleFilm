@@ -364,22 +364,24 @@ export function LeftPanel({
     if (currentFolderId === folderId) setCurrentFolderId(null);
   }, [onRemoveFolder, currentFolderId]);
 
-  const handleImport = useCallback(async () => {
+  const handleImport = useCallback(async (externalPaths?: string[]) => {
     if (!projectId || !onAddAsset) return;
 
-    const result = await window.electronAPI.dialog.showOpen({
-      properties: ['openFile', 'multiSelections'],
-      filters: [
-        { name: 'Media Files', extensions: ['mp4', 'mov', 'avi', 'mkv', 'webm', 'mxf', 'm4v', 'wav', 'mp3', 'aac', 'flac', 'ogg', 'm4a', 'jpg', 'jpeg', 'png', 'gif', 'bmp', 'tiff', 'webp'] },
-        { name: 'Video', extensions: ['mp4', 'mov', 'avi', 'mkv', 'webm', 'mxf', 'm4v'] },
-        { name: 'Audio', extensions: ['wav', 'mp3', 'aac', 'flac', 'ogg', 'm4a'] },
-        { name: 'Images', extensions: ['jpg', 'jpeg', 'png', 'gif', 'bmp', 'tiff', 'webp'] },
-      ],
-    });
+    let filePaths: string[] | undefined = externalPaths;
+    if (!filePaths) {
+      const result = await window.electronAPI.dialog.showOpen({
+        properties: ['openFile', 'multiSelections'],
+        filters: [
+          { name: 'Media Files', extensions: ['mp4', 'mov', 'avi', 'mkv', 'webm', 'mxf', 'm4v', 'wav', 'mp3', 'aac', 'flac', 'ogg', 'm4a', 'jpg', 'jpeg', 'png', 'gif', 'bmp', 'tiff', 'webp'] },
+          { name: 'Video', extensions: ['mp4', 'mov', 'avi', 'mkv', 'webm', 'mxf', 'm4v'] },
+          { name: 'Audio', extensions: ['wav', 'mp3', 'aac', 'flac', 'ogg', 'm4a'] },
+          { name: 'Images', extensions: ['jpg', 'jpeg', 'png', 'gif', 'bmp', 'tiff', 'webp'] },
+        ],
+      });
 
-    if (!result) return;
-
-    const filePaths = Array.isArray(result) ? result : [result];
+      if (!result) return;
+      filePaths = Array.isArray(result) ? result : [result];
+    }
     if (filePaths.length === 0) return;
 
     const autoTranscribeBatchId = `txn-batch-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -931,14 +933,29 @@ export function LeftPanel({
     if (e.dataTransfer.types.includes('application/x-asset-id')) {
       e.preventDefault();
       e.dataTransfer.dropEffect = 'move';
+    } else if (e.dataTransfer.types.includes('Files')) {
+      // 从 Windows 资源管理器拖文件进来 = 导入
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
     }
   }, []);
 
   const handleBgDrop = useCallback((e: React.DragEvent) => {
+    // 从资源管理器拖入的文件：直接走导入流程
+    if (e.dataTransfer.files.length > 0) {
+      e.preventDefault();
+      const paths: string[] = [];
+      for (const file of Array.from(e.dataTransfer.files)) {
+        const filePath = window.electronAPI?.file?.getPathForFile?.(file);
+        if (filePath) paths.push(filePath);
+      }
+      if (paths.length > 0) void handleImport(paths);
+      return;
+    }
     // Don't move assets on background drop — too easy to trigger accidentally
     // (e.g. cancelled timeline drags). Use context menu "Move to Root" instead.
     e.preventDefault();
-  }, []);
+  }, [handleImport]);
 
   // --- Breadcrumb drag-drop ---
   const handleCrumbDragOver = useCallback((e: React.DragEvent) => {
@@ -1422,7 +1439,7 @@ export function LeftPanel({
       <div className="mp__toolbar">
         <div className="mp__toolbar-left">
           {projectId && onAddAsset && (
-            <button className="mp__tool-btn" onClick={handleImport} title="Import media files">
+            <button className="mp__tool-btn" onClick={() => handleImport()} title="Import media files">
               <ImportIcon />
             </button>
           )}

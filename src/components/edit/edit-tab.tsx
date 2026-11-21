@@ -1057,6 +1057,7 @@ export function EditTab({ llmJumpRequest = null }: { llmJumpRequest?: LlmJumpReq
             onScroll={handleTimelineScrollPersist}
             onVaSplitChange={handleTimelineVaSplitPersist}
             onClipDoubleClick={handleClipDoubleClick}
+            onSnapToggle={() => setSnapEnabled((v) => !v)}
             draggingAsset={draggingAsset}
             onZoomChange={setPxPerSecond}
           />
