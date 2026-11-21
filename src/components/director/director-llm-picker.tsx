@@ -73,9 +73,9 @@ export function DirectorLlmPicker({
     },
     {
       id: 'openai' as const,
-      name: 'OpenAI Luna',
-      sub: openaiReady ? 'GPT-5.6 · API · cheap' : 'Add OpenAI key in Settings',
-      disabled: !openaiReady,
+      name: '本地模型 (huihui)',
+      sub: 'OpenAI 兼容端点 · llm.config.json',
+      disabled: false,
     },
     {
       id: 'fal' as const,

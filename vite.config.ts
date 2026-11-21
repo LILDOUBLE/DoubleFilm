@@ -41,7 +41,7 @@ function forcePreloadCJS() {
       if (!fs.existsSync(preloadPath)) return;
       const content = fs.readFileSync(preloadPath, 'utf-8');
       if (!content.startsWith('import ')) return; // already CJS
-      execFileSync('npx', [
+      execFileSync(process.platform === 'win32' ? 'npx.cmd' : 'npx', [
         'esbuild', 'electron/preload.ts',
         '--bundle', '--platform=node', '--format=cjs',
         '--external:electron',

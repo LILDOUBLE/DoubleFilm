@@ -1,5 +1,12 @@
 import { ipcMain } from 'electron';
-import { fal } from '@fal-ai/client';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import os from 'node:os';
+import crypto from 'node:crypto';
+import { localChat, visionUserMessage } from './local-llm.js';
+import { getFfmpegPath } from '../lib/ffmpeg-paths.js';
+
+const execFileAsync = promisify(execFile);
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { AssetVisualSummary } from '@/lib/llm/editorial-workflow';
@@ -191,33 +198,62 @@ function toFsPath(raw: string): string | null {
   return null;
 }
 
-async function uploadImagePath(apiKey: string, rawPath: string): Promise<string | null> {
+async function imagePathToDataUrl(rawPath: string): Promise<string | null> {
   if (/^https?:\/\//.test(rawPath)) return rawPath;
-  if (rawPath.startsWith('data:')) {
-    const match = rawPath.match(/^data:([^;,]+)?(?:;charset=[^;,]+)?(;base64)?,(.*)$/s);
-    if (!match) return null;
-    const type = match[1] || 'application/octet-stream';
-    const payload = match[3] || '';
-    const buffer = match[2]
-      ? Buffer.from(payload, 'base64')
-      : Buffer.from(decodeURIComponent(payload), 'utf8');
-    const blob = new Blob([buffer], { type });
-    const file = new File([blob], `auto-segment.${type.split('/')[1] || 'bin'}`, { type });
-    fal.config({ credentials: apiKey });
-    return fal.storage.upload(file);
-  }
+  if (rawPath.startsWith('data:')) return rawPath;
   const fsPath = toFsPath(rawPath);
   if (!fsPath) return null;
-  const buffer = await fs.readFile(fsPath);
+  try {
+    const buffer = await fs.readFile(fsPath);
+    if (/\.(mp4|mov|m4v|webm)$/i.test(fsPath)) {
+      return `data:${guessContentType(fsPath)};base64,${buffer.toString('base64')}`;
+    }
+    // 本地模型端点会先缩小超大图；这里压到 1280px 宽以内防止请求体爆炸
+    return await maybeDownscaleToDataUrl(fsPath, buffer);
+  } catch {
+    return null;
+  }
+}
+
+async function maybeDownscaleToDataUrl(fsPath: string, buffer: Buffer): Promise<string> {
   const type = guessContentType(fsPath);
-  const blob = new Blob([buffer], { type });
-  const file = new File([blob], path.basename(fsPath), { type });
-  fal.config({ credentials: apiKey });
-  return fal.storage.upload(file);
+  const isPng = type === 'image/png';
+  let target = { path: fsPath as string | null, cleanup: false as string | null };
+  if (buffer.length > 900_000) {
+    const outPath = path.join(os.tmpdir(), `cinegen-vision-${crypto.randomBytes(6).toString('hex')}.jpg`);
+    try {
+      await execFileAsync(getFfmpegPath(), ['-y', '-i', fsPath, '-vf', "scale='min(1280,iw)':-2", '-q:v', '3', outPath], { timeout: 20_000 });
+      await fs.stat(outPath);
+      target = { path: outPath, cleanup: outPath };
+    } catch { /* keep original */ }
+  }
+  const data = target.path === fsPath ? buffer : await fs.readFile(target.path);
+  const mime = target.path === fsPath ? type : 'image/jpeg';
+  if (target.cleanup) fs.unlink(target.cleanup).catch(() => {});
+  return `data:${mime};base64,${data.toString('base64')}`;
 }
 
 async function uploadVideoPath(apiKey: string, rawPath: string): Promise<string | null> {
-  return uploadImagePath(apiKey, rawPath);
+  // DoubleFilm: strata/huihui 直接吃 video data URL，不抽帧、不上传 fal
+  return imagePathToDataUrl(rawPath);
+}
+
+/** 本地视觉调用：图/视频 data URL 直接打到 OpenAI 兼容端点 */
+async function localVisionChat(prompt: string, mediaUrls: string[], maxTokens = 900): Promise<string> {
+  const media = mediaUrls.filter(Boolean).slice(0, 6);
+  const images = media.filter((u) => u.startsWith('data:image') || u.startsWith('http'));
+  const videos = media.filter((u) => u.startsWith('data:video'));
+  const parts: unknown[] = [{ type: 'text', text: prompt }];
+  for (const u of images) parts.push({ type: 'image_url', image_url: { url: u } });
+  for (const u of videos) parts.push({ type: 'video_url', video_url: { url: u } });
+  return localChat({
+    messages: [
+      { role: 'system', content: 'You are a precise video/image analyst. Answer in plain text or JSON as asked.' },
+      { role: 'user', content: parts },
+    ],
+    maxTokens,
+    temperature: 0.2,
+  });
 }
 
 function normalizeDetectedObjects(
@@ -427,17 +463,7 @@ async function runVisionObjectProposal(
   maxObjects: number,
   prompt: string,
 ): Promise<Record<string, unknown> | null> {
-  fal.config({ credentials: apiKey });
-  const result = await fal.subscribe('fal-ai/any-llm/vision', {
-    input: {
-      model,
-      prompt,
-      image_urls: [uploaded],
-      max_tokens: 700,
-    },
-    logs: true,
-  });
-  const data = result.data as Record<string, unknown>;
+  const data: Record<string, unknown> = { output: await localVisionChat(prompt, [uploaded], 700) };
   const payload = extractObjectPayload(data.output) ?? extractObjectPayload(data.text) ?? extractObjectPayload(data);
   if (!payload) {
     console.warn('[vision:auto-seg] Could not extract object JSON from vision response', {
@@ -449,10 +475,9 @@ async function runVisionObjectProposal(
 }
 
 export async function analyzeAssetVisualSummary(params: VisionIndexAssetParams): Promise<AssetVisualSummary> {
-  if (!params.apiKey) throw new Error('No fal.ai API key provided.');
-
+  // DoubleFilm: 本地端点不需要 fal key；帧直接转 data URL
   const uploaded = (await Promise.all(
-    params.framePaths.slice(0, 6).map((framePath) => uploadImagePath(params.apiKey!, framePath).catch(() => null)),
+    params.framePaths.slice(0, 6).map((framePath) => imagePathToDataUrl(framePath).catch(() => null)),
   )).filter((url): url is string => Boolean(url));
 
   if (uploaded.length === 0) {
@@ -464,24 +489,12 @@ export async function analyzeAssetVisualSummary(params: VisionIndexAssetParams):
     };
   }
 
-  fal.config({ credentials: params.apiKey });
-  const result = await fal.subscribe('fal-ai/any-llm/vision', {
-    input: {
-      model: params.model?.trim() || DEFAULT_VISION_MODEL,
-      prompt: [
-        `Analyze these frames from asset "${params.assetName}" for editorial planning.`,
-        'Return compact JSON only with this shape:',
-        '{"summary":"...","tone":["..."],"pacing":"...","shotTypes":["..."],"subjects":["..."],"brollIdeas":["..."],"confidence":0.82}',
-        'Focus on emotional tone, coverage value, pacing feel, character presence, likely shot type, and practical b-roll opportunities.',
-      ].join('\n'),
-      image_urls: uploaded,
-      max_tokens: 450,
-    },
-    logs: true,
-  });
-
-  const data = result.data as Record<string, unknown>;
-  const output = extractTextFromUnknown(data.output) || extractTextFromUnknown(data.text) || '';
+  const output = await localVisionChat([
+    `Analyze these frames from asset "${params.assetName}" for editorial planning.`,
+    'Return compact JSON only with this shape:',
+    '{"summary":"...","tone":["..."],"pacing":"...","shotTypes":["..."],"subjects":["..."],"brollIdeas":["..."],"confidence":0.82}',
+    'Focus on emotional tone, coverage value, pacing feel, character presence, likely shot type, and practical b-roll opportunities.',
+  ].join('\n'), uploaded, 450);
   const jsonText = extractJsonText(output);
   if (!jsonText) {
     return {
@@ -524,28 +537,17 @@ export async function analyzeVideoWithPrompt(params: {
   prompt: string;
   detailedAnalysis?: boolean;
 }): Promise<string> {
-  if (!params.apiKey) throw new Error('No fal.ai API key provided.');
-
+  // DoubleFilm: 视频直接给 strata（video_url data URL），不上传 fal、不用 ffmpeg 抽帧
   const uploaded = await uploadVideoPath(params.apiKey, params.videoPath).catch(() => null);
   if (!uploaded) {
-    throw new Error('Could not upload the video file for analysis.');
+    throw new Error('无法读取视频文件进行分析。');
   }
 
-  fal.config({ credentials: params.apiKey });
-  const result = await fal.subscribe('fal-ai/video-understanding', {
-    input: {
-      video_url: uploaded,
-      prompt: params.prompt.trim() || 'Describe this video in detail.',
-      detailed_analysis: params.detailedAnalysis ?? true,
-    },
-    logs: true,
-  });
-
-  const data = result.data as Record<string, unknown>;
-  const analysis = extractTextFromUnknown(data.output)
-    || extractTextFromUnknown(data.text)
-    || extractTextFromUnknown(data.description)
-    || extractTextFromUnknown(data);
+  const analysis = await localVisionChat(
+    (params.prompt.trim() || 'Describe this video in detail.') + (params.detailedAnalysis === false ? ' Keep it brief.' : ' Be thorough and detailed.'),
+    [uploaded],
+    1200,
+  );
   if (!analysis.trim()) {
     throw new Error('Video analysis returned an empty response.');
   }
@@ -558,26 +560,14 @@ export async function analyzeImageWithPrompt(params: {
   prompt: string;
   model?: string;
 }): Promise<string> {
-  if (!params.apiKey) throw new Error('No fal.ai API key provided.');
+  /* DoubleFilm: fal key 不再强制 */
 
-  const uploaded = await uploadImagePath(params.apiKey, params.imagePath).catch(() => null);
+  const uploaded = await imagePathToDataUrl(params.imagePath).catch(() => null);
   if (!uploaded) {
-    throw new Error('Could not upload the image file for analysis.');
+    throw new Error('Could not read the image file for analysis.');
   }
 
-  fal.config({ credentials: params.apiKey });
-  const result = await fal.subscribe('fal-ai/any-llm/vision', {
-    input: {
-      model: params.model?.trim() || DEFAULT_VISION_MODEL,
-      prompt: params.prompt.trim() || 'Describe this image in detail.',
-      image_urls: [uploaded],
-      max_tokens: 900,
-    },
-    logs: true,
-  });
-
-  const data = result.data as Record<string, unknown>;
-  const analysis = extractTextFromUnknown(data.output) || extractTextFromUnknown(data.text) || extractTextFromUnknown(data);
+  const analysis = await localVisionChat(params.prompt.trim() || 'Describe this image in detail.', [uploaded], 900);
   if (!analysis.trim()) {
     throw new Error('Image analysis returned an empty response.');
   }
@@ -585,10 +575,8 @@ export async function analyzeImageWithPrompt(params: {
 }
 
 export async function detectObjectsInImage(params: VisionDetectObjectsParams): Promise<VisionDetectObjectsResult> {
-  if (!params.apiKey) throw new Error('No fal.ai API key provided.');
-
   const maxObjects = Math.min(12, Math.max(1, Math.round(params.maxObjects ?? 6)));
-  const uploaded = await uploadImagePath(params.apiKey, params.imagePath).catch(() => null);
+  const uploaded = await imagePathToDataUrl(params.imagePath).catch(() => null);
   if (!uploaded) {
     return {
       status: 'missing',

@@ -113,8 +113,8 @@ async function invokeOpenAiLlm(prompt: { systemPrompt: string; userMessage: stri
   message: string;
   usage?: OpenAiPricedUsage;
 }> {
-  const apiKey = getOpenAiApiKey();
-  if (!apiKey) throw new Error('No OpenAI API key. Add one in Settings, or pick ChatGPT Luna / a CLI.');
+  // DoubleFilm: openaiChat 已路由到本地端点，密钥由主进程 llm.config.json 提供
+  const apiKey = getOpenAiApiKey() ?? 'local';
   const result = await window.electronAPI.llm.openaiChat({
     apiKey,
     model: LUNA_DIRECTOR_LLM_MODEL,
@@ -285,8 +285,8 @@ export async function runDirectorTextJob(
     return text;
   }
   if (provider === 'openai') {
-    const apiKey = getOpenAiApiKey();
-    if (!apiKey) throw new Error('No OpenAI API key. Add one in Settings, or pick ChatGPT Luna / a CLI.');
+    // DoubleFilm: 本地端点不需要 OpenAI key
+    const apiKey = getOpenAiApiKey() ?? 'local';
     const history = (messages ?? []).map((row) => `${row.role === 'user' ? 'User' : 'Assistant'}:\n${row.content}`).join('\n\n');
     const result = await window.electronAPI.llm.openaiChat({
       apiKey,

@@ -1,5 +1,5 @@
 import { ipcMain, BrowserWindow } from 'electron';
-import { fal } from '@fal-ai/client';
+import { localChat, getLocalLlmInfo } from './local-llm.js';
 import {
   type ClarifyingQuestion,
   type CutScorecard,
@@ -91,40 +91,26 @@ function buildConversationPrompt(messages: LLMChatMessage[]): string {
 }
 
 async function callTextLLM(params: {
-  apiKey: string;
+  apiKey?: string;
   model?: string;
   systemPrompt?: string;
   prompt: string;
   maxTokens?: number;
   temperature?: number;
 }): Promise<{ message: string; usage?: LLMUsageSummary }> {
-  fal.config({ credentials: params.apiKey });
-
-  const input: Record<string, unknown> = {
-    model: params.model?.trim() || DEFAULT_TEXT_MODEL,
-    prompt: params.prompt,
-    max_tokens: Number.isFinite(params.maxTokens) ? Math.max(1, Math.floor(params.maxTokens as number)) : 1600,
-  };
-
+  // DoubleFilm: 本地 huihui（OpenAI 兼容），不再走 fal.ai openrouter
+  const messages: Array<{ role: 'system' | 'user'; content: string }> = [];
   if (typeof params.systemPrompt === 'string' && params.systemPrompt.trim()) {
-    input.system_prompt = params.systemPrompt.trim();
+    messages.push({ role: 'system', content: params.systemPrompt.trim() });
   }
-
-  if (typeof params.temperature === 'number' && Number.isFinite(params.temperature)) {
-    input.temperature = params.temperature;
-  }
-
-  const result = await fal.subscribe('openrouter/router', { input: input as any, logs: true });
-  const data = result.data as Record<string, unknown>;
-  const output = typeof data.output === 'string'
-    ? data.output
-    : typeof data.text === 'string'
-      ? data.text
-      : '';
-  return {
-    message: output.trim(),
-    usage: parseUsage(data.usage),
-  };
+  messages.push({ role: 'user', content: params.prompt });
+  const message = await localChat({
+    messages,
+    model: params.model,
+    maxTokens: params.maxTokens ?? 1600,
+    temperature: params.temperature,
+  });
+  return { message };
 }
 
 function extractJsonText(raw: string): string | null {
@@ -464,7 +450,7 @@ function summarizeVisualFindings(findings: AssetVisualSummary[]): string {
 }
 
 async function analyzeVisualContext(params: {
-  apiKey: string;
+  apiKey?: string;
   visualCandidates: ProjectInsightIndex['visualInputs'];
   retrievedMoments: RetrievedMoment[];
   model?: string;
@@ -493,7 +479,7 @@ async function analyzeVisualContext(params: {
 }
 
 async function inferEditorialBrief(params: {
-  apiKey: string;
+  apiKey?: string;
   model?: string;
   customSystemPrompt?: string;
   request: string;
@@ -585,7 +571,7 @@ async function buildRetrievalSummary(
 }
 
 async function generateCutVariants(params: {
-  apiKey: string;
+  apiKey?: string;
   model?: string;
   customSystemPrompt?: string;
   request: string;
@@ -740,7 +726,7 @@ async function generateCutVariants(params: {
 }
 
 async function judgeCutVariants(params: {
-  apiKey: string;
+  apiKey?: string;
   model?: string;
   customSystemPrompt?: string;
   brief: EditorialBrief;
@@ -804,7 +790,6 @@ async function judgeCutVariants(params: {
 }
 
 async function runCutWorkflow(params: CutWorkflowParams): Promise<CutWorkflowResult> {
-  if (!params.apiKey) throw new Error('No fal.ai API key provided.');
   const index = params.index;
   const request = params.request.trim();
   if (!request) throw new Error('No cut request provided.');
@@ -897,7 +882,7 @@ async function runCutWorkflow(params: CutWorkflowParams): Promise<CutWorkflowRes
 
 /* ── Ollama local chat ── */
 
-const OLLAMA_BASE_URL = 'http://127.0.0.1:11434';
+import { getLocalLlmConfig } from '../llm-config.js';
 
 interface OllamaLocalChatParams {
   model?: string;
@@ -915,7 +900,7 @@ async function streamOllamaChat(
   requestId: string,
   params: OllamaLocalChatParams,
 ): Promise<{ message: string; usage?: LLMUsageSummary }> {
-  const model = params.model?.trim() || 'qwen3.5:latest';
+  const model = params.model?.trim() || getLocalLlmConfig().model;
   const messages: Array<{ role: string; content: string }> = [];
 
   if (params.systemPrompt?.trim()) {
@@ -932,28 +917,29 @@ async function streamOllamaChat(
     throw new Error('No chat messages provided.');
   }
 
-  const body = {
+  const body: Record<string, unknown> = {
     model,
     messages,
     stream: true,
-    think: false,
-    options: {
-      ...(Number.isFinite(params.temperature) ? { temperature: params.temperature } : {}),
-      ...(Number.isFinite(params.maxTokens) && (params.maxTokens as number) > 0
-        ? { num_predict: Math.floor(params.maxTokens as number) }
-        : {}),
-    },
+    ...(Number.isFinite(params.temperature) ? { temperature: params.temperature } : {}),
+    ...(Number.isFinite(params.maxTokens) && (params.maxTokens as number) > 0
+      ? { max_tokens: Math.floor(params.maxTokens as number) }
+      : {}),
   };
 
-  const response = await fetch(`${OLLAMA_BASE_URL}/api/chat`, {
+  const cfg = getLocalLlmConfig();
+  const response = await fetch(`${cfg.base_url.replace(/\/+$/, '')}/chat/completions`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+    headers: {
+      'Content-Type': 'application/json',
+      ...(cfg.api_key ? { Authorization: `Bearer ${cfg.api_key}` } : {}),
+    },
+    body: JSON.stringify({ ...body, ...(cfg.api_key ? { model: cfg.model } : {}) }),
   });
 
   if (!response.ok) {
     const text = await response.text().catch(() => '');
-    throw new Error(`Ollama request failed (${response.status}): ${text || response.statusText}`);
+    throw new Error(`本地模型请求失败 (${response.status}): ${text || response.statusText}`);
   }
 
   const win = getMainWindow();
@@ -973,17 +959,20 @@ async function streamOllamaChat(
 
     buffer += decoder.decode(value, { stream: true });
 
-    // Ollama streams newline-delimited JSON
+    // OpenAI-compatible SSE: "data: {...}" lines
     let newlineIdx: number;
     while ((newlineIdx = buffer.indexOf('\n')) >= 0) {
       const line = buffer.slice(0, newlineIdx).trim();
       buffer = buffer.slice(newlineIdx + 1);
-      if (!line) continue;
+      if (!line || !line.startsWith('data:')) continue;
+      const payload = line.slice(5).trim();
+      if (!payload || payload === '[DONE]') continue;
 
       try {
-        const chunk = JSON.parse(line) as Record<string, unknown>;
-        const msgObj = chunk.message as Record<string, unknown> | undefined;
-        const token = typeof msgObj?.content === 'string' ? msgObj.content : '';
+        const chunk = JSON.parse(payload) as Record<string, unknown>;
+        const choice = (Array.isArray(chunk.choices) ? chunk.choices[0] : undefined) as Record<string, unknown> | undefined;
+        const delta = choice?.delta as Record<string, unknown> | undefined;
+        const token = typeof delta?.content === 'string' ? delta.content : '';
 
         if (token) {
           // Filter out <think>...</think> blocks in real-time
@@ -1010,9 +999,10 @@ async function streamOllamaChat(
           }
         }
 
-        if (chunk.done) {
-          promptTokens = parseFiniteNumber(chunk.prompt_eval_count) ?? 0;
-          completionTokens = parseFiniteNumber(chunk.eval_count) ?? 0;
+        const usageObj = chunk.usage as Record<string, unknown> | undefined;
+        if (usageObj) {
+          promptTokens = parseFiniteNumber(usageObj.prompt_tokens) ?? promptTokens;
+          completionTokens = parseFiniteNumber(usageObj.completion_tokens) ?? completionTokens;
         }
       } catch {
         // skip malformed lines
@@ -1038,20 +1028,25 @@ async function streamOllamaChat(
 }
 
 async function listOllamaModels(): Promise<string[]> {
+  // DoubleFilm: 模型列表来自本地 OpenAI 兼容端点（strata/huihui），不再依赖 Ollama
+  const cfg = getLocalLlmConfig();
   try {
-    const response = await fetch(`${OLLAMA_BASE_URL}/api/tags`);
-    if (!response.ok) return [];
-    const data = (await response.json()) as { models?: Array<{ name: string }> };
-    return (data.models ?? []).map((m) => m.name);
+    const response = await fetch(`${cfg.base_url.replace(/\/+$/, '')}/models`, {
+      headers: cfg.api_key ? { Authorization: `Bearer ${cfg.api_key}` } : {},
+    });
+    if (!response.ok) return [cfg.model];
+    const data = (await response.json()) as { data?: Array<{ id: string }> };
+    const ids = (data.data ?? []).map((m) => m.id);
+    return ids.length > 0 ? ids : [cfg.model];
   } catch {
-    return [];
+    return [cfg.model];
   }
 }
 
 export function registerLLMChatHandlers(): void {
   ipcMain.handle('llm:chat', async (_event: unknown, params: LLMChatParams) => {
     const key = params.apiKey;
-    if (!key) throw new Error('No fal.ai API key provided.');
+    void key; // DoubleFilm: 本地模型不需要 fal key
 
     const messages = Array.isArray(params.messages) ? params.messages : [];
     const prompt = buildConversationPrompt(messages);
@@ -1083,6 +1078,10 @@ export function registerLLMChatHandlers(): void {
 
   ipcMain.handle('llm:local-models', async () => {
     return listOllamaModels();
+  });
+
+  ipcMain.handle('llm:config', async () => {
+    return getLocalLlmInfo();
   });
 
   ipcMain.handle('llm:run-cut-workflow', async (_event: unknown, params: CutWorkflowParams) => runCutWorkflow(params));

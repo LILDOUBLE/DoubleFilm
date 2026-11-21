@@ -10,6 +10,8 @@ export type OpenAiReasoningEffort = 'none' | 'low' | 'medium' | 'high';
 
 export interface OpenAiChatParams {
   apiKey: string;
+  /** OpenAI 兼容端点根路径（如 http://host:8080/v1）；缺省为 api.openai.com。 */
+  baseUrl?: string;
   model?: string;
   systemPrompt?: string;
   userMessage: string;
@@ -103,13 +105,14 @@ export async function completeOpenAiChat(params: OpenAiChatParams): Promise<{
   usage?: OpenAiPricedUsage;
 }> {
   const apiKey = params.apiKey.trim();
-  if (!apiKey) throw new Error('No OpenAI API key provided.');
   const userMessage = params.userMessage.trim();
   if (!userMessage) throw new Error('No OpenAI prompt provided.');
   const fetchImpl = params.fetchImpl ?? globalThis.fetch;
+  const base = (params.baseUrl ?? OPENAI_CHAT_COMPLETIONS_URL).replace(/\/+$/, '');
+  const llmUrl = base.endsWith('/chat/completions') ? base : base + '/chat/completions';
   if (typeof fetchImpl !== 'function') throw new Error('This runtime does not provide fetch.');
 
-  const response = await fetchImpl(OPENAI_CHAT_COMPLETIONS_URL, {
+  const response = await fetchImpl(llmUrl, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${apiKey}`,

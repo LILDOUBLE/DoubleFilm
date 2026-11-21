@@ -427,17 +427,10 @@ interface LLMTabProps {
   onCopilotResponseReadyWhileBackgrounded?: () => void;
 }
 
-const MODEL_SUGGESTIONS = [
-  'google/gemini-2.5-flash',
-  'anthropic/claude-sonnet-4.6',
-  'anthropic/claude-opus-4.6',
-  'anthropic/claude-sonnet-4.5',
-  'openai/gpt-4.1',
-  'openai/gpt-oss-120b',
-  'meta-llama/llama-4-maverick',
-];
+// DoubleFilm: 线上 Cloud 模型列表已移除；统一使用本地 OpenAI 兼容端点的模型
+const MODEL_SUGGESTIONS: string[] = [];
 
-const LOCAL_MODEL_DEFAULT = 'qwen3.5:latest';
+const LOCAL_MODEL_DEFAULT = 'huihui（本地）';
 
 interface UnifiedModelOption {
   key: string;
@@ -533,9 +526,8 @@ function buildUnifiedModelOptions(params: {
     }
   }
 
-  const cloudModels = params.cloudModel && !MODEL_SUGGESTIONS.includes(params.cloudModel)
-    ? [...MODEL_SUGGESTIONS, params.cloudModel]
-    : [...MODEL_SUGGESTIONS];
+  // DoubleFilm: 云端模型列表已移除；旧存档记住的 gemini 不再回显
+  const cloudModels: string[] = [];
 
   for (const modelId of cloudModels) {
     options.push({
@@ -684,11 +676,11 @@ function getStorageKey(projectId: string): string {
 
 function loadStoredState(projectId: string): StoredLLMState {
   const fallback: StoredLLMState = {
-    mode: 'cloud',
+    mode: 'local',
     messages: [],
     draft: '',
     systemPrompt: DEFAULT_SYSTEM_PROMPT,
-    model: MODEL_SUGGESTIONS[0],
+    model: LOCAL_MODEL_DEFAULT,
     workMode: 'ask',
     workModeOverride: 'auto',
     maxTokens: 1200,
@@ -705,11 +697,10 @@ function loadStoredState(projectId: string): StoredLLMState {
       ...fallback,
       ...parsed,
       messages: Array.isArray(parsed.messages) ? parsed.messages : fallback.messages,
-      mode: parsed.mode === 'local'
-        ? 'local'
-        : isCliCopilotProvider(String(parsed.mode ?? ''))
-          ? parsed.mode as CliLlmProviderId
-          : 'cloud',
+      // DoubleFilm: 线上 API 已去掉；旧存档里的 cloud 一律归到 local
+      mode: isCliCopilotProvider(String(parsed.mode ?? ''))
+        ? parsed.mode as CliLlmProviderId
+        : 'local',
       workMode: parsed.workMode === 'search' || parsed.workMode === 'cut' || parsed.workMode === 'timeline'
         ? parsed.workMode
         : 'ask',
@@ -1284,8 +1275,8 @@ export function LLMTab({
       }
       setCliProviders(nextProviders);
       if (isCliBackendMode(mode) && !nextProviders[mode].installed) {
-        setMode('cloud');
-        setError(`${getCliProviderLabel(mode)} is not installed. Switched to Cloud.`);
+        setMode('local');
+        setError(`${getCliProviderLabel(mode)} is not installed. Switched to Local.`);
       }
     }).catch(() => {
       if (!cancelled) setCliProviders(EMPTY_CLI_PROVIDERS);
@@ -4236,7 +4227,7 @@ export function LLMTab({
                 <h1 className="copilot__greeting-text">Local Runtime</h1>
               </div>
               <p className="copilot__landing-sub">
-                Running <strong>{localModel}</strong> via Ollama. {localModels.length > 1 ? `${localModels.length} models available.` : ''} Chat is fully local — no API key needed.
+                Running <strong>{localModel}</strong> on the local endpoint. {localModels.length > 1 ? `${localModels.length} models available.` : ''} Chat is fully local — no API key needed.
               </p>
 
               {composerBar}
@@ -4517,7 +4508,6 @@ export function LLMTab({
                         {getCliProviderLabel(providerId)}
                       </button>
                     ))}
-                    <button className={`copilot__backend-btn${mode === 'cloud' ? ' copilot__backend-btn--active' : ''}`} onClick={() => setMode('cloud')} role="tab" aria-selected={mode === 'cloud'}>Cloud</button>
                     <button className={`copilot__backend-btn${mode === 'local' ? ' copilot__backend-btn--active' : ''}`} onClick={() => setMode('local')} role="tab" aria-selected={mode === 'local'}>Local</button>
                   </div>
                 </div>
@@ -4562,22 +4552,7 @@ export function LLMTab({
           cliSession={cliSession}
         />
 
-        {/* Backend toggle (visible on landing) */}
-        {!hasMessages && (
-          <div className="copilot__landing-backend">
-            {CLI_LLM_PROVIDER_IDS.filter((providerId) => cliProviders[providerId].installed).map((providerId) => (
-              <button
-                key={providerId}
-                className={`copilot__landing-toggle${mode === providerId ? ' copilot__landing-toggle--active' : ''}`}
-                onClick={() => handleSelectCliMode(providerId)}
-              >
-                {getCliProviderLabel(providerId)}
-              </button>
-            ))}
-            <button className={`copilot__landing-toggle${mode === 'cloud' ? ' copilot__landing-toggle--active' : ''}`} onClick={() => setMode('cloud')}>Cloud</button>
-            <button className={`copilot__landing-toggle${mode === 'local' ? ' copilot__landing-toggle--active' : ''}`} onClick={() => setMode('local')}>Local</button>
-          </div>
-        )}
+        {/* DoubleFilm: 云端/本地切换已移除，统一走本地端点 */}
       </div>
     </div>
   );

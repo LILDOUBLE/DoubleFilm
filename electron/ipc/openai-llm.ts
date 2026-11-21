@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ipcMain } from 'electron';
 import { completeOpenAiChat } from '@/lib/llm/openai-chat';
+import { getLocalLlmConfig } from '../llm-config.js';
 import { decodeLocalMediaUrl } from '@/lib/media/asset-local-storage';
 import { invokeSharedOpenAi, TEAM_PROVIDER_SENTINEL } from './team-providers.js';
 
@@ -51,9 +52,12 @@ export function registerOpenAiLlmHandlers(): void {
         imageUrls,
       });
     }
+    const cfg = getLocalLlmConfig();
     return completeOpenAiChat({
       apiKey,
-      model: typeof record.model === 'string' ? record.model : undefined,
+      // DoubleFilm: 默认打到本地 OpenAI 兼容端点；前端传的远端模型名忽略
+      baseUrl: cfg.base_url,
+      model: cfg.model,
       systemPrompt: typeof record.systemPrompt === 'string' ? record.systemPrompt : undefined,
       userMessage,
       imageUrls,

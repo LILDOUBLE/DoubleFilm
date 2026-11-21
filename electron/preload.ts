@@ -64,6 +64,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     chat: (params: unknown) => ipcRenderer.invoke('llm:chat', params),
     localChat: (params: unknown) => ipcRenderer.invoke('llm:local-chat', params),
     localModels: () => ipcRenderer.invoke('llm:local-models'),
+    config: () => ipcRenderer.invoke('llm:config'),
     onLocalStream: (cb: (data: { requestId: string; token?: string; done?: boolean }) => void) => {
       const handler = (_e: Electron.IpcRendererEvent, d: { requestId: string; token?: string; done?: boolean }) => cb(d);
       ipcRenderer.on('llm:local-stream', handler);
