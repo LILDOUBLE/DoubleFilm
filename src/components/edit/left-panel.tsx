@@ -250,6 +250,7 @@ export function LeftPanel({
 }: LeftPanelProps) {
   // --- State ---
   const [viewMode, setViewMode] = useState<ViewMode>('grid');
+  const [typeFilter, setTypeFilter] = useState<'all' | 'video' | 'audio' | 'image'>('all');
   const [thumbScale, setThumbScale] = useState(100 / 70);
   const [sortBy, setSortBy] = useState<SortBy>('date');
   const [searchQuery, setSearchQuery] = useState('');
@@ -279,6 +280,7 @@ export function LeftPanel({
   const [deleteTimelineConfirm, setDeleteTimelineConfirm] = useState<{ ids: string[]; names: string[] } | null>(null);
   const [dragOverFolderId, setDragOverFolderId] = useState<string | null>(null);
   const [dragOverCrumbId, setDragOverCrumbId] = useState<string | null>(null);
+  const [dragOverFiles, setDragOverFiles] = useState(false);
   const [selectedAssets, setSelectedAssets] = useState<Set<string>>(new Set());
   const [sortOpen, setSortOpen] = useState(false);
   const [marquee, setMarquee] = useState<{ startX: number; startY: number; x: number; y: number } | null>(null);
@@ -320,6 +322,7 @@ export function LeftPanel({
   const visibleAssets = useMemo(() => {
     let result = assets.filter((a) => {
       if (a.metadata?.pendingMusic || a.metadata?.pendingFillGap || a.metadata?.pendingExtend || a.metadata?.generating) return false;
+      if (typeFilter !== 'all' && a.type !== typeFilter) return false;
       if (currentFolderId) return a.folderId === currentFolderId;
       return !a.folderId;
     });
@@ -333,7 +336,7 @@ export function LeftPanel({
       return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
     });
     return result;
-  }, [assets, currentFolderId, searchQuery, sortBy]);
+  }, [assets, currentFolderId, searchQuery, sortBy, typeFilter]);
 
   // Child folders of current location
   const visibleFolders = useMemo(() => {
@@ -937,10 +940,16 @@ export function LeftPanel({
       // 从 Windows 资源管理器拖文件进来 = 导入
       e.preventDefault();
       e.dataTransfer.dropEffect = 'copy';
+      if (!dragOverFiles) setDragOverFiles(true);
     }
+  }, [dragOverFiles]);
+
+  const handleBgDragLeave = useCallback((e: React.DragEvent) => {
+    if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragOverFiles(false);
   }, []);
 
   const handleBgDrop = useCallback((e: React.DragEvent) => {
+    setDragOverFiles(false);
     // 从资源管理器拖入的文件：直接走导入流程
     if (e.dataTransfer.files.length > 0) {
       e.preventDefault();
@@ -1375,6 +1384,25 @@ export function LeftPanel({
         </div>
       </div>
 
+      {/* 剪映式素材分类条 */}
+      <div className="mp__category-bar">
+        {([
+          ['all', '全部'],
+          ['video', '视频'],
+          ['audio', '音频'],
+          ['image', '图片'],
+        ] as const).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            className={`mp__category-tab${typeFilter === key ? ' mp__category-tab--active' : ''}`}
+            onClick={() => setTypeFilter(key)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
       {/* Search */}
       <div className="mp__search-bar">
         <svg className="mp__search-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -1393,10 +1421,11 @@ export function LeftPanel({
 
       {/* Content area */}
       <div
-        className="mp__content"
+        className={`mp__content${dragOverFiles ? ' mp__content--drag-over' : ''}`}
         ref={contentRef}
         onContextMenu={(e) => handleContextMenu(e, 'bg')}
         onDragOver={handleBgDragOver}
+        onDragLeave={handleBgDragLeave}
         onDrop={handleBgDrop}
         onMouseDown={handleMarqueeDown}
         onDoubleClick={(e) => {
@@ -1423,7 +1452,21 @@ export function LeftPanel({
 
         {visibleAssets.length === 0 && visibleFolders.length === 0 && (
           <div className="mp__empty">
-            {searchQuery ? 'No results found' : currentFolderId ? 'Drag assets here or go back' : 'No assets imported'}
+            {searchQuery ? 'No results found' : currentFolderId ? 'Drag assets here or go back' : (
+              projectId && onAddAsset ? (
+                <button
+                  className="mp__empty-import"
+                  onClick={(e) => { e.stopPropagation(); handleImport(); }}
+                  title="Import media files"
+                >
+                  <ImportIcon />
+                  <span>导入素材</span>
+                  <small>或把文件拖进来</small>
+                </button>
+              ) : (
+                'No assets imported'
+              )
+            )}
           </div>
         )}
         {marquee && (() => {
@@ -1439,8 +1482,9 @@ export function LeftPanel({
       <div className="mp__toolbar">
         <div className="mp__toolbar-left">
           {projectId && onAddAsset && (
-            <button className="mp__tool-btn" onClick={() => handleImport()} title="Import media files">
+            <button className="mp__tool-btn mp__import-btn" onClick={() => handleImport()} title="Import media files">
               <ImportIcon />
+              <span>导入</span>
             </button>
           )}
           <button className="mp__tool-btn" onClick={handleCreateFolder} title="New folder">

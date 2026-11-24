@@ -47,7 +47,8 @@ CREATE TABLE IF NOT EXISTS timelines (
   project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
   name       TEXT NOT NULL,
   duration   REAL NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  subtitles  TEXT NOT NULL DEFAULT '[]'
 );
 
 CREATE TABLE IF NOT EXISTS tracks (
@@ -79,6 +80,8 @@ CREATE TABLE IF NOT EXISTS clips (
   volume         REAL NOT NULL DEFAULT 1.0,
   flip_h         INTEGER NOT NULL DEFAULT 0,
   flip_v         INTEGER NOT NULL DEFAULT 0,
+  fade_in        REAL NOT NULL DEFAULT 0,
+  fade_out       REAL NOT NULL DEFAULT 0,
   linked_clip_id TEXT,
   created_at     TEXT NOT NULL DEFAULT (datetime('now'))
 );

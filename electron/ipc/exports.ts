@@ -5,6 +5,12 @@ import fs from 'node:fs';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { getFfmpegPath } from '../lib/ffmpeg-paths.js';
 
+interface ExportSubtitleCue {
+  start: number;
+  end: number;
+  text: string;
+}
+
 interface ExportParams {
   preset?: 'draft' | 'standard' | 'high';
   fps?: number;
@@ -18,8 +24,11 @@ interface ExportParams {
     speed: number;
     volume: number;
     type: 'video' | 'audio' | 'image';
+    fadeIn?: number;
+    fadeOut?: number;
   }>;
   totalDuration: number;
+  subtitles?: ExportSubtitleCue[];
 }
 
 interface ExportJob {
@@ -106,6 +115,12 @@ async function renderWithFfmpeg(jobId: string, params: ExportParams): Promise<vo
     // Video processing
     const videoFilters: string[] = [];
 
+    // 剪映式淡入淡出（传入的 clip.duration 已是时间线有效时长，滤镜链
+    // 在 setpts/atempo 之后的局部时间轴即以此计）
+    const fadeIn = Math.max(0, clip.fadeIn ?? 0);
+    const fadeOut = Math.max(0, clip.fadeOut ?? 0);
+    const segDur = clip.duration;
+
     // Speed adjustment
     if (speed !== 1) {
       videoFilters.push(`setpts=${(1 / speed).toFixed(4)}*PTS`);
@@ -118,6 +133,10 @@ async function renderWithFfmpeg(jobId: string, params: ExportParams): Promise<vo
 
     // FPS
     videoFilters.push(`fps=${fps}`);
+
+    // 淡入淡出（在 setpts/fps 之后按输出时间轴计算）
+    if (fadeIn > 0) videoFilters.push(`fade=t=in:st=0:d=${fadeIn.toFixed(3)}`);
+    if (fadeOut > 0) videoFilters.push(`fade=t=out:st=${Math.max(0, segDur - fadeOut).toFixed(3)}:d=${fadeOut.toFixed(3)}`);
 
     filterParts.push(`[${i}:v]${videoFilters.join(',')}[v${i}]`);
 
@@ -135,6 +154,8 @@ async function renderWithFfmpeg(jobId: string, params: ExportParams): Promise<vo
       if (volume !== 1) {
         audioFilters.push(`volume=${volume}`);
       }
+      if (fadeIn > 0) audioFilters.push(`afade=t=in:st=0:d=${fadeIn.toFixed(3)}`);
+      if (fadeOut > 0) audioFilters.push(`afade=t=out:st=${Math.max(0, segDur - fadeOut).toFixed(3)}:d=${fadeOut.toFixed(3)}`);
       if (audioFilters.length > 0) {
         filterParts.push(`[${i}:a]${audioFilters.join(',')}[a${i}]`);
       } else {
@@ -150,8 +171,47 @@ async function renderWithFfmpeg(jobId: string, params: ExportParams): Promise<vo
     `${vInputs}${aInputs}concat=n=${videoClips.length}:v=1:a=1[outv][outa]`,
   );
 
+  // 字幕烧录：写 ASS（libass 渲染，中文字体+描边），挂在 concat 输出后。
+  // ASS 写到输出同目录、滤镜用相对路径 + spawn cwd —— 绕开 Windows 盘符冒号转义坑。
+  let videoMapLabel = '[outv]';
+  const subs = (params.subtitles ?? []).filter((s) => s.text && s.text.trim() && s.end > s.start);
+  if (subs.length > 0) {
+    const fmtAssTime = (t: number): string => {
+      const cs = Math.round((t % 1) * 100);
+      const s = Math.floor(t) % 60;
+      const m = Math.floor(t / 60) % 60;
+      const h = Math.floor(t / 3600);
+      const pad = (n: number, w = 2) => String(n).padStart(w, '0');
+      return `${h}:${pad(m)}:${pad(s)}.${pad(cs)}`;
+    };
+    const esc = (s: string): string =>
+      s.replace(/\{/g, '(').replace(/\}/g, ')').replace(/[\r\n]+/g, ' ');
+    const ass = [
+      '[Script Info]',
+      'ScriptType: v4.00+',
+      'PlayResX: 1920',
+      'PlayResY: 1080',
+      'WrapStyle: 2',
+      '',
+      '[V4+ Styles]',
+      'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
+      'Style: Default,Microsoft YaHei,58,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,3,1,2,60,60,60,134',
+      '',
+      '[Events]',
+      'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
+      ...subs
+        .sort((a, b) => a.start - b.start)
+        .map((c) => `Dialogue: 0,${fmtAssTime(c.start)},${fmtAssTime(c.end)},Default,,0,0,0,,${esc(c.text.trim())}`),
+      '',
+    ].join('\n');
+    const assName = `.cinegen-subs-${jobId}.ass`;
+    fs.writeFileSync(path.join(path.dirname(outputPath), assName), '\ufeff' + ass, 'utf-8');
+    filterParts.push(`[outv]subtitles='${assName}'[subv]`);
+    videoMapLabel = '[subv]';
+  }
+
   args.push('-filter_complex', filterParts.join(';'));
-  args.push('-map', '[outv]', '-map', '[outa]');
+  args.push('-map', videoMapLabel, '-map', '[outa]');
 
   // Encoding settings
   args.push('-c:v', 'libx264', '-crf', String(preset.crf), '-preset', 'fast');
@@ -159,7 +219,7 @@ async function renderWithFfmpeg(jobId: string, params: ExportParams): Promise<vo
   args.push('-y', outputPath);
 
   return new Promise<void>((resolve, reject) => {
-    const proc = spawn(ffmpegPath, args);
+    const proc = spawn(ffmpegPath, args, { cwd: path.dirname(outputPath) });
     activeProcesses.set(jobId, proc);
 
     let stderrBuffer = '';

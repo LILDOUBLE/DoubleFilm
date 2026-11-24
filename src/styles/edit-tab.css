@@ -166,6 +166,65 @@
   cursor: row-resize;
 }
 
+/* ------------------------------------------------------------------
+   剪映式时间线工具栏（横排，时间线正上方）
+   ------------------------------------------------------------------ */
+.tl-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 8px;
+  background: var(--bg-base);
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+  min-height: 32px;
+}
+.tl-toolbar__group {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.tl-toolbar__sep {
+  width: 1px;
+  height: 16px;
+  background: var(--border-subtle);
+  margin: 0 6px;
+}
+.tl-toolbar__btn {
+  width: 28px;
+  height: 26px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.tl-toolbar__btn:hover {
+  background: rgba(255,255,255,0.07);
+  color: var(--text-primary);
+}
+.tl-toolbar__btn--active,
+.tl-toolbar__btn--active:hover {
+  background: var(--accent);
+  color: var(--bg-void);
+}
+.timeline-editor__freeze-busy {
+  position: absolute;
+  top: 40px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 30;
+  padding: 4px 12px;
+  border-radius: 6px;
+  background: rgba(0,0,0,0.75);
+  color: #fff;
+  font-size: 12px;
+  pointer-events: none;
+}
+
 /* ============================================
    ToolSidebar
    ============================================ */
@@ -1349,6 +1408,50 @@
 .mp__tool-btn--active {
   color: var(--accent);
   background: rgba(212, 160, 84, 0.1);
+}
+/* 导入按钮（带文字，突出显示） */
+.mp__import-btn {
+  width: auto;
+  padding: 0 8px;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--accent);
+  background: rgba(212, 160, 84, 0.12);
+  border: 1px solid rgba(212, 160, 84, 0.35);
+}
+.mp__import-btn:hover {
+  background: rgba(212, 160, 84, 0.22);
+  color: var(--accent);
+}
+/* 空状态的大导入按钮 */
+.mp__empty-import {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 18px 26px;
+  border: 1px dashed rgba(212, 160, 84, 0.5);
+  border-radius: 8px;
+  background: rgba(212, 160, 84, 0.06);
+  color: var(--text-secondary);
+  font-size: 13px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.mp__empty-import:hover {
+  border-color: var(--accent);
+  background: rgba(212, 160, 84, 0.14);
+  color: var(--accent);
+}
+.mp__empty-import small {
+  color: var(--text-tertiary);
+  font-size: 10px;
+}
+/* 拖文件进面板时的高亮 */
+.mp__content--drag-over {
+  outline: 2px dashed var(--accent);
+  outline-offset: -4px;
+  background: rgba(212, 160, 84, 0.06);
 }
 .mp__toolbar-divider {
   width: 1px;

@@ -29,6 +29,9 @@ interface TrackRowProps {
   onToggleLock: (trackId: string) => void;
   onToggleMute: (trackId: string) => void;
   onToggleSolo: (trackId: string) => void;
+  onToggleVisible?: (trackId: string) => void;
+  /** 剪映式：最底部主视频轨显示「主轨」标签 */
+  isMainTrack?: boolean;
   onSetTrackColor: (trackId: string, color: string | undefined) => void;
   onDeleteEmptyTracks: () => void;
   onMoveSnap: (snapX: number | null) => void;
@@ -44,6 +47,7 @@ interface TrackRowProps {
   allClips?: Clip[];
   onRemoveTransition?: (transitionId: string) => void;
   onUpdateClip?: (clipId: string, updates: Partial<Pick<Clip, 'speed' | 'opacity' | 'volume' | 'flipH' | 'flipV'>>) => void;
+  onSetFade?: (clipId: string, side: 'in' | 'out', seconds: number) => void;
   onAddKeyframe?: (clipId: string, property: 'opacity' | 'volume', time: number, value: number) => void;
   onMoveKeyframe?: (clipId: string, index: number, newTime: number) => void;
   onRemoveKeyframe?: (clipId: string, index: number) => void;
@@ -73,6 +77,8 @@ export const TrackRow = memo(function TrackRow({
   onToggleLock,
   onToggleMute,
   onToggleSolo,
+  onToggleVisible,
+  isMainTrack,
   onSetTrackColor,
   onDeleteEmptyTracks,
   onMoveSnap,
@@ -88,6 +94,7 @@ export const TrackRow = memo(function TrackRow({
   allClips,
   onRemoveTransition,
   onUpdateClip,
+  onSetFade,
   onAddKeyframe,
   onMoveKeyframe,
   onRemoveKeyframe,
@@ -259,15 +266,49 @@ export const TrackRow = memo(function TrackRow({
           ) : (
             <span className="track-row__label-text">{track.name}</span>
           )}
+          {isMainTrack && <span className="track-row__main-badge">主轨</span>}
           <div className="track-row__label-controls">
+            {track.kind === 'video' && (
+              <button
+                type="button"
+                className={`track-row__vis-btn${track.visible === false ? ' track-row__vis-btn--hidden' : ''}`}
+                title={track.visible === false ? '显示轨道' : '隐藏轨道'}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => { e.stopPropagation(); onToggleVisible?.(track.id); }}
+              >
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  {track.visible === false ? (
+                    <><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" /><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" /><line x1="1" y1="1" x2="23" y2="23" /></>
+                  ) : (
+                    <><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" /><circle cx="12" cy="12" r="3" /></>
+                  )}
+                </svg>
+              </button>
+            )}
+            <button
+              type="button"
+              className={`track-row__mute-btn${track.muted ? ' track-row__mute-btn--active' : ''}`}
+              title={track.muted ? '取消静音' : '静音'}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => { e.stopPropagation(); onToggleMute(track.id); }}
+            >
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M11 5L6 9H2v6h4l5 4V5z" />
+                {track.muted ? (
+                  <><line x1="23" y1="9" x2="17" y2="15" /><line x1="17" y1="9" x2="23" y2="15" /></>
+                ) : (
+                  <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                )}
+              </svg>
+            </button>
             <button
               type="button"
               className={`track-row__lock-btn${track.locked ? ' track-row__lock-btn--active' : ''}`}
-              title={track.locked ? 'Unlock track' : 'Lock track'}
+              title={track.locked ? '解锁轨道' : '锁定轨道'}
               onPointerDown={(e) => e.stopPropagation()}
               onClick={(e) => { e.stopPropagation(); onToggleLock(track.id); }}
             >
-              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 {track.locked ? (
                   <><rect x="3" y="11" width="18" height="11" rx="2" /><path d="M7 11V7a5 5 0 0110 0v4" /></>
                 ) : (
@@ -275,20 +316,6 @@ export const TrackRow = memo(function TrackRow({
                 )}
               </svg>
             </button>
-            <button
-              type="button"
-              className={`track-row__mute-btn${track.muted ? ' track-row__mute-btn--active' : ''}`}
-              title={track.muted ? 'Unmute' : 'Mute'}
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => { e.stopPropagation(); onToggleMute(track.id); }}
-            >M</button>
-            <button
-              type="button"
-              className={`track-row__solo-btn${track.solo ? ' track-row__solo-btn--active' : ''}`}
-              title={track.solo ? 'Unsolo' : 'Solo'}
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => { e.stopPropagation(); onToggleSolo(track.id); }}
-            >S</button>
           </div>
         </div>
       </div>
@@ -320,6 +347,7 @@ export const TrackRow = memo(function TrackRow({
             highlighted={trackForwardHighlightIds?.has(clip.id) || false}
             rippleAffected={rippleAffectedIds?.has(clip.id) || false}
             onUpdateClip={onUpdateClip}
+            onSetFade={onSetFade}
             onAddKeyframe={onAddKeyframe}
             onMoveKeyframe={onMoveKeyframe}
             onRemoveKeyframe={onRemoveKeyframe}

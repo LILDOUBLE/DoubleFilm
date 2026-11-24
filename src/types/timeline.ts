@@ -49,6 +49,8 @@ export interface Clip {
   flipV: boolean;
   keyframes: Keyframe[];
   linkedClipIds?: string[];  // linked video↔audio pairs (supports multiple linked clips)
+  fadeIn?: number;   // 剪映式淡入时长（秒，作用于片段开头；视频=透明度、音频=音量）
+  fadeOut?: number;  // 剪映式淡出时长（秒，作用于片段结尾）
 }
 
 export interface Keyframe {
@@ -72,6 +74,16 @@ export interface TimelineMarker {
   label: string;
 }
 
+/** 剪映式字幕：一条字幕 = 一句带起止时间的文本 */
+export interface SubtitleCue {
+  id: string;
+  text: string;
+  startTime: number;
+  endTime: number;
+  clipId?: string;   // 来源片段（重新生成时可对齐）
+  trackId?: string;  // 来源轨道
+}
+
 export interface Timeline {
   id: string;
   name: string;
@@ -80,6 +92,7 @@ export interface Timeline {
   duration: number;
   transitions: Transition[];
   markers: TimelineMarker[];
+  subtitles?: SubtitleCue[];
 }
 
 /** Effective duration of a clip (what plays on the timeline). */

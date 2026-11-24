@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest';
 import {
   calculateTimelineDuration,
   addClipToTrack,
+  addClipToTrackAutoStack,
+  stackClipsAboveConflicts,
   removeClip,
   moveClip,
   trimClip,
@@ -20,6 +22,7 @@ import {
   createDefaultTimeline,
   snapToHalfSecond,
   splitAllTracks,
+  trimEdgeAtTime,
   interpolateProperty,
   addKeyframe,
   removeKeyframe,
@@ -28,6 +31,8 @@ import {
   removeTransition,
   updateTransition,
   updateClipProperties,
+  fadeEnvelope,
+  setClipFade,
 } from '@/lib/editor/timeline-operations';
 import type { Timeline, Track, Clip, Keyframe } from '@/types/timeline';
 
@@ -102,6 +107,278 @@ describe('addClipToTrack', () => {
   });
 });
 
+describe('addClipToTrackAutoStack', () => {
+  const videoAsset = { id: 'as-1', name: 'test.mp4', type: 'video', url: '', duration: 5, createdAt: '' } as any;
+
+  it('places the clip on the target track when there is no overlap', () => {
+    const tl = makeTimeline();
+    const { timeline: result, trackId } = addClipToTrackAutoStack(tl, 'v1', videoAsset, 2);
+    expect(trackId).toBe('v1');
+    expect(result.tracks.filter((t) => t.kind === 'video')).toHaveLength(1);
+  });
+
+  it('creates a new track above when the clip overlaps an existing one', () => {
+    let tl = makeTimeline();
+    const first = addClipToTrackAutoStack(tl, 'v1', videoAsset, 0);
+    tl = first.timeline;
+    const second = addClipToTrackAutoStack(tl, 'v1', { ...videoAsset, id: 'as-2' }, 2);
+    expect(second.trackId).not.toBe('v1');
+    const videoTracks = tl.tracks.filter((t) => t.kind === 'video');
+    const newTracks = second.timeline.tracks.filter((t) => t.kind === 'video').length;
+    // 新轨应紧邻 v1 之后（addTrackAbove 语义）且只多出一条
+    expect(newTracks).toBe(videoTracks.length + 1);
+    // 原 v1 片段不受影响
+    expect(second.timeline.clips.filter((c) => c.trackId === 'v1' && c.assetId === 'as-1')).toHaveLength(1);
+  });
+
+  it('stacks a third overlapping clip one more track higher', () => {
+    let tl = makeTimeline();
+    const a = addClipToTrackAutoStack(tl, 'v1', videoAsset, 0);
+    const b = addClipToTrackAutoStack(a.timeline, 'v1', { ...videoAsset, id: 'as-2' }, 2);
+    const c = addClipToTrackAutoStack(b.timeline, 'v1', { ...videoAsset, id: 'as-3' }, 4);
+    expect(new Set([b.trackId, c.trackId]).size).toBe(2);
+    expect(c.trackId).not.toBe('v1');
+  });
+
+  it('reuses an existing free track of the same kind instead of creating a new one', () => {
+    // v1 占用 0-5，v2 占用 10-15；放到 v2 的 12s 处只与 v2 重叠 → 应落到空闲的 v1，不新建轨道
+    const mkTrack = (id: string, kind: 'video' | 'audio'): any => ({
+      id, name: id.toUpperCase(), kind, color: '', muted: false, solo: false, locked: false, visible: true, volume: 1,
+    });
+    const mkClip = (id: string, trackId: string, startTime: number): any => ({
+      id, assetId: `asset-${id}`, trackId, name: id, startTime, duration: 5,
+      trimStart: 0, trimEnd: 0, speed: 1, opacity: 1, volume: 1, flipH: false, flipV: false, keyframes: [],
+    });
+    const tl = makeTimeline({
+      tracks: [mkTrack('v1', 'video'), mkTrack('v2', 'video'), mkTrack('a1', 'audio')],
+      clips: [mkClip('v1a', 'v1', 0), mkClip('v2a', 'v2', 10), mkClip('a1a', 'a1', 0)],
+    });
+    const before = tl.tracks.length;
+    const result = addClipToTrackAutoStack(tl, 'v2', videoAsset, 12);
+    expect(result.trackId).toBe('v1');
+    expect(result.timeline.tracks.length).toBe(before);
+    // 放在 2s：视频 2-7 与 v1(0-5) 冲突、v2(10-15) 空闲 → 落 v2；
+    // 但联动音频 2-7 与 a1(0-5) 冲突且无其他音频轨 → 新建一条音频轨（音视频同时退让）
+    const result2 = addClipToTrackAutoStack(tl, 'v1', { ...videoAsset, id: 'as-9' }, 2);
+    expect(result2.trackId).toBe('v2');
+    expect(result2.timeline.tracks.filter((t) => t.kind === 'video').length).toBe(2);
+    expect(result2.timeline.tracks.filter((t) => t.kind === 'audio').length).toBe(2);
+  });
+
+  it('returns the linked audio to the bottom audio track when the video fits back on v1', () => {
+    // 视频在 V2、音频在 A2（此前被挤上去），A1 空着：把视频拖回 V1 空档 → 两者都该回到底轨
+    const mkClip = (id: string, trackId: string, startTime: number, linkedIds?: string[]): Clip => ({
+      id, assetId: `asset-${id}`, trackId, name: id, startTime, duration: 5,
+      trimStart: 0, trimEnd: 0, speed: 1, opacity: 1, volume: 1, flipH: false, flipV: false, keyframes: [],
+      ...(linkedIds ? { linkedClipIds: linkedIds } : {}),
+    });
+    const twoVideoTwoAudio = makeTimeline({
+      tracks: [
+        { id: 'v1', name: 'V1', kind: 'video', color: '', muted: false, solo: false, locked: false, visible: true, volume: 1 },
+        { id: 'v2', name: 'V2', kind: 'video', color: '', muted: false, solo: false, locked: false, visible: true, volume: 1 },
+        { id: 'a1', name: 'A1', kind: 'audio', color: '', muted: false, solo: false, locked: false, visible: true, volume: 1 },
+        { id: 'a2', name: 'A2', kind: 'audio', color: '', muted: false, solo: false, locked: false, visible: true, volume: 1 },
+      ],
+      clips: [
+        mkClip('v-keep', 'v1', 0),                       // v1: 0-5
+        mkClip('v-move', 'v2', 12, ['a-move']),          // 拖它
+        mkClip('a-move', 'a2', 12, ['v-move']),          // 它的联动音频（A1 空闲）
+      ],
+    });
+    // 模拟：视频已被移动到 v1 的 12s 处（无冲突），落定处理
+    const dropped = moveClip(twoVideoTwoAudio, 'v-move', 'v1', 12);
+    const result = stackClipsAboveConflicts(dropped, ['v-move', 'a-move'], 'v-move');
+    expect(result.clips.find((c) => c.id === 'v-move')!.trackId).toBe('v1');
+    expect(result.clips.find((c) => c.id === 'a-move')!.trackId).toBe('a1');
+  });
+});
+
+describe('trimEdgeAtTime (剪映入点/出点删除)', () => {
+  const mk = (): Timeline => {
+    let tl = makeTimeline();
+    tl = addClipToTrack(tl, 'v1', { id: 'as-1', name: 'A', type: 'video', url: '', duration: 10 } as any, 0);
+    tl = addClipToTrack(tl, 'v1', { id: 'as-2', name: 'B', type: 'video', url: '', duration: 10 } as any, 10);
+    return tl;
+  };
+
+  it('trim-in deletes clip head up to playhead and pulls following clips left', () => {
+    const tl = mk();
+    const vids = () => tl0.clips.filter((c) => c.trackId === 'v1').sort((a, b) => a.startTime - b.startTime);
+    const tl0 = trimEdgeAtTime(tl, 4, 'in');
+    const v = vids();
+    // A 的 0-4 被删，剩余从 0 开始（涟漪闭合）；B 左移 4s
+    expect(v[0].startTime).toBe(0);
+    expect(v[0].trimStart).toBeCloseTo(4);
+    expect(v[1].startTime).toBeCloseTo(6);
+  });
+
+  it('trim-out deletes from playhead to clip end and pulls right clips left', () => {
+    const tl0b = mk();
+    const after = trimEdgeAtTime(tl0b, 16, 'out');
+    const v = after.clips.filter((c) => c.trackId === 'v1').sort((a, b) => a.startTime - b.startTime);
+    // B(10-20) 的 16-20 删掉，A 不动
+    expect(v[0].startTime).toBe(0);
+    expect(v[1].startTime).toBeCloseTo(10);
+    expect(v[1].trimEnd).toBeCloseTo(4);
+  });
+
+  it('respects explicit clipIds selection', () => {
+    const base = mk();
+    const only = base.clips.filter((c) => c.trackId === 'v1').sort((a, b) => a.startTime - b.startTime)[1];
+    const after = trimEdgeAtTime(base, 12, 'in', [only.id]);
+    const v = after.clips.filter((c) => c.trackId === 'v1').sort((a, b) => a.startTime - b.startTime);
+    // 只删 B 的入点段（10-12），A 不受影响
+    expect(v[0].startTime).toBe(0);
+    expect(v[0].trimStart).toBe(0);
+    expect(v[1].startTime).toBeCloseTo(8);
+    expect(v[1].trimStart).toBeCloseTo(2);
+  });
+});
+
+describe('stackClipsAboveConflicts', () => {
+  it('multi-clip group drag: overlapping members split across free tracks, not stacked per-clip', () => {
+    const mkTrack = (id: string, kind: 'video' | 'audio'): any => ({
+      id, name: id.toUpperCase(), kind, color: '#fff', muted: false, solo: false, locked: false, visible: true, volume: 1,
+    });
+    const mkVid = (id: string, trackId: string, startTime: number): any => ({
+      id, assetId: `as-${id}`, trackId, name: id, startTime, duration: 5,
+      trimStart: 0, trimEnd: 0, speed: 1, opacity: 1, volume: 1, flipH: false, flipV: false, keyframes: [],
+    });
+    // V1 上 10-15、V2 上 12-17 两个片段成组拖到 0s；固定障碍在 0-3
+    let tl: Timeline = {
+      id: 'tl', name: 't', duration: 30, transitions: [],
+      tracks: [mkTrack('v1', 'video'), mkTrack('v2', 'video'), mkTrack('a1', 'audio')],
+      clips: [mkVid('a', 'v1', 10), mkVid('b', 'v2', 12), mkVid('obs', 'v1', 0)],
+    };
+    // 模拟拖动后的位置：a、b 都落到 0-5，互相重叠、b 还与 obs(0-3) 冲突
+    tl = moveClip(tl, 'a', 'v1', 0);
+    tl = moveClip(tl, 'b', 'v2', 0);
+    const out = stackClipsAboveConflicts(tl, ['a', 'b'], 'a');
+    const ca = out.clips.find((c) => c.id === 'a')!;
+    const cb = out.clips.find((c) => c.id === 'b')!;
+    // a 优先落位：v1 被 obs 挡 → 落空闲 v2；b 随后：v1 与 obs 撞、v2 与已落位的 a 撞 → 新建轨
+    expect(ca.trackId).toBe('v2');
+    expect(cb.trackId).not.toBe('v1');
+    expect(cb.trackId).not.toBe('v2');
+  });
+
+  it('multi-clip group without mutual overlap keeps everyone on one track (own ghosts do not block)', () => {
+    const mkTrack = (id: string, kind: 'video' | 'audio'): any => ({
+      id, name: id.toUpperCase(), kind, color: '#fff', muted: false, solo: false, locked: false, visible: true, volume: 1,
+    });
+    const mkVid = (id: string, trackId: string, startTime: number): any => ({
+      id, assetId: `as-${id}`, trackId, name: id, startTime, duration: 5,
+      trimStart: 0, trimEnd: 0, speed: 1, opacity: 1, volume: 1, flipH: false, flipV: false, keyframes: [],
+    });
+    let tl: Timeline = {
+      id: 'tl', name: 't', duration: 30, transitions: [],
+      tracks: [mkTrack('v1', 'video'), mkTrack('v2', 'video')],
+      clips: [mkVid('a', 'v1', 20), mkVid('b', 'v1', 25)],
+    };
+    // 两个片段成组拖到 v2 上相邻不重叠：应都留在 v2，不被彼此原位/新位的"幽灵"挤开
+    tl = moveClip(tl, 'a', 'v2', 0);
+    tl = moveClip(tl, 'b', 'v2', 5);
+    const out = stackClipsAboveConflicts(tl, ['a', 'b'], 'a');
+    expect(out.clips.find((c) => c.id === 'a')!.trackId).toBe('v2');
+    expect(out.clips.find((c) => c.id === 'b')!.trackId).toBe('v2');
+    // 组员全部离开 v1 → v1 空轨被清理，只剩 v2（没有为避让新建轨）
+    expect(out.tracks.filter((t) => t.kind === 'video').map((t) => t.id)).toEqual(['v2']);
+  });
+
+  it('prefers the pre-avoidance track when supplied (drag back = return home)', () => {
+    const mkTrack = (id: string, kind: 'video' | 'audio'): any => ({
+      id, name: id.toUpperCase(), kind, color: '#fff', muted: false, solo: false, locked: false, visible: true, volume: 1,
+    });
+    const mkVid = (id: string, trackId: string, startTime: number): any => ({
+      id, assetId: `as-${id}`, trackId, name: id, startTime, duration: 5,
+      trimStart: 0, trimEnd: 0, speed: 1, opacity: 1, volume: 1, flipH: false, flipV: false, keyframes: [],
+    });
+    // 片段 a 现在在 v2（上次被避让挤上来的），obs 在 v1 的 10-15 挡着它
+    const tl: Timeline = {
+      id: 'tl', name: 't', duration: 30, transitions: [],
+      tracks: [mkTrack('v1', 'video'), mkTrack('v2', 'video'), mkTrack('a1', 'audio')],
+      clips: [mkVid('a', 'v2', 0), mkVid('obs', 'v1', 10)],
+    };
+    // 无偏好：a(0-5) 在 v2 无冲突 → 保持 v2
+    const plain = stackClipsAboveConflicts(tl, ['a'], 'a');
+    expect(plain.clips.find((c) => c.id === 'a')!.trackId).toBe('v2');
+    // 有偏好回 v1（0-5 空档）：a 应回位 v1，v2 空轨被清理
+    const back = stackClipsAboveConflicts(tl, ['a'], 'a', new Map([['a', 'v1']]));
+    expect(back.clips.find((c) => c.id === 'a')!.trackId).toBe('v1');
+    // 偏好轨被占时不硬塞：a 在 10-15 与 obs 撞 → 回不去就留在别处
+    const tl2: Timeline = {
+      ...tl,
+      clips: [mkVid('a', 'v2', 10), mkVid('obs', 'v1', 10)],
+    };
+    const blocked = stackClipsAboveConflicts(tl2, ['a'], 'a', new Map([['a', 'v1']]));
+    expect(blocked.clips.find((c) => c.id === 'a')!.trackId).not.toBe('v1');
+  });
+
+  it('deletes tracks left empty after the clip moves away', () => {
+    const mkTrack = (id: string, kind: 'video' | 'audio'): any => ({
+      id, name: id.toUpperCase(), kind, color: '', muted: false, solo: false, locked: false, visible: true, volume: 1,
+    });
+    const mkClip = (id: string, trackId: string, startTime: number): any => ({
+      id, assetId: `asset-${id}`, trackId, name: id, startTime, duration: 5,
+      trimStart: 0, trimEnd: 0, speed: 1, opacity: 1, volume: 1, flipH: false, flipV: false, keyframes: [],
+    });
+    // v1 上片段挪到 v2 后，v1 变空 → 应被删掉
+    const tl = makeTimeline({
+      tracks: [mkTrack('v1', 'video'), mkTrack('v2', 'video'), mkTrack('a1', 'audio')],
+      clips: [mkClip('v-move', 'v1', 0)],
+    });
+    const dropped = moveClip(tl, 'v-move', 'v2', 10);
+    const result = stackClipsAboveConflicts(dropped, ['v-move'], 'v-move');
+    expect(result.tracks.map((t) => t.id)).not.toContain('v1');
+    expect(result.clips.find((c) => c.id === 'v-move')!.trackId).toBe('v2');
+    // 空但唯一的轨不删（保底主轨）：a1 没片段也应保留
+    expect(result.tracks.some((t) => t.id === 'a1')).toBe(true);
+  });
+
+  it('moves an overlapping dragged clip onto a new track above, leaving others untouched', () => {
+    const mkClip = (id: string, trackId: string, startTime: number, linkedIds?: string[]): Clip => ({
+      id, assetId: `asset-${id}`, trackId, name: id, startTime, duration: 5,
+      trimStart: 0, trimEnd: 0, speed: 1, opacity: 1, volume: 1, flipH: false, flipV: false, keyframes: [],
+      ...(linkedIds ? { linkedClipIds: linkedIds } : {}),
+    });
+    const tl = makeTimeline({
+      clips: [mkClip('v-keep', 'v1', 0), mkClip('v-move', 'v1', 3, ['a-move']), mkClip('a-move', 'a1', 3, ['v-move'])],
+    });
+    const result = stackClipsAboveConflicts(tl, ['v-move', 'a-move']);
+    const moved = result.clips.find((c) => c.id === 'v-move')!;
+    expect(moved.trackId).not.toBe('v1');
+    // 新建了一条视频轨
+    expect(result.tracks.filter((t) => t.kind === 'video').length).toBe(2);
+    // 原片段还在 v1
+    expect(result.clips.find((c) => c.id === 'v-keep')!.trackId).toBe('v1');
+    // 联动音频在 a1 上与移动组之外无冲突时保持原位（a1 只有它自己）
+    expect(result.clips.find((c) => c.id === 'a-move')!.trackId).toBe('a1');
+  });
+
+  it('pushes a linked audio clip up when it conflicts with existing audio', () => {
+    const mkClip = (id: string, trackId: string, startTime: number, linkedIds?: string[]): Clip => ({
+      id, assetId: `asset-${id}`, trackId, name: id, startTime, duration: 5,
+      trimStart: 0, trimEnd: 0, speed: 1, opacity: 1, volume: 1, flipH: false, flipV: false, keyframes: [],
+      ...(linkedIds ? { linkedClipIds: linkedIds } : {}),
+    });
+    const tl = makeTimeline({
+      clips: [
+        mkClip('v-move', 'v1', 10, ['a-move']),
+        mkClip('a-move', 'a1', 10, ['v-move']),
+        mkClip('a-keep', 'a1', 12),
+      ],
+    });
+    const result = stackClipsAboveConflicts(tl, ['v-move', 'a-move']);
+    // v1 上 10s 处无冲突（v1 只有 v-move），不动
+    expect(result.clips.find((c) => c.id === 'v-move')!.trackId).toBe('v1');
+    // a1 上 a-move 与 a-keep 重叠 → 挤到新的音频轨
+    const aMove = result.clips.find((c) => c.id === 'a-move')!;
+    expect(aMove.trackId).not.toBe('a1');
+    expect(result.tracks.filter((t) => t.kind === 'audio').length).toBe(2);
+    expect(result.clips.find((c) => c.id === 'a-keep')!.trackId).toBe('a1');
+  });
+});
+
 describe('removeClip', () => {
   it('removes clip by id', () => {
     const tl = makeTimeline({ clips: [makeClip()] });
@@ -116,6 +393,29 @@ describe('moveClip', () => {
     const result = moveClip(tl, 'clip-1', 'a1', 5);
     expect(result.clips[0].trackId).toBe('a1');
     expect(result.clips[0].startTime).toBe(5);
+  });
+
+  it('linked audio follows video to a counterpart track (same rank shift)', () => {
+    const tl = makeTimeline({
+      tracks: [
+        { id: 'v1', name: 'V1', kind: 'video', color: '', muted: false, solo: false, locked: false, visible: true, volume: 1 },
+        { id: 'v2', name: 'V2', kind: 'video', color: '', muted: false, solo: false, locked: false, visible: true, volume: 1 },
+        { id: 'a1', name: 'A1', kind: 'audio', color: '', muted: false, solo: false, locked: false, visible: true, volume: 1 },
+        { id: 'a2', name: 'A2', kind: 'audio', color: '', muted: false, solo: false, locked: false, visible: true, volume: 1 },
+      ],
+      clips: [
+        makeClip({ id: 'vid', trackId: 'v1', linkedClipIds: ['aud'] }),
+        makeClip({ id: 'aud', trackId: 'a1', linkedClipIds: ['vid'] }),
+      ],
+    });
+    // 拖视频从 V1 上移到 V2：联动音频应从 A1 平移一格到 A2（视觉远离视频区方向）
+    const result = moveClip(tl, 'vid', 'v2', 3);
+    const vid = result.clips.find((c) => c.id === 'vid')!;
+    const aud = result.clips.find((c) => c.id === 'aud')!;
+    expect(vid.trackId).toBe('v2');
+    expect(vid.startTime).toBe(3);
+    expect(aud.trackId).toBe('a2');
+    expect(aud.startTime).toBe(3);
   });
 
   it('clamps startTime to 0', () => {
@@ -762,5 +1062,50 @@ describe('updateClipProperties', () => {
     const result = updateClipProperties(tl, 'clip-1', { speed: 2 });
     // effectiveDuration = 10/2 = 5, so timeline duration = 5
     expect(result.duration).toBe(5);
+  });
+});
+
+describe('fadeEnvelope / setClipFade (剪映式淡入淡出)', () => {
+  const fadeClip = (over: Partial<Clip> = {}): Clip => ({
+    id: 'c1', assetId: 'a1', trackId: 'v1', name: 'c1',
+    startTime: 0, duration: 10, trimStart: 0, trimEnd: 0,
+    speed: 1, opacity: 1, volume: 1, flipH: false, flipV: false,
+    keyframes: [], ...over,
+  });
+
+  it('returns 1 with no fades', () => {
+    expect(fadeEnvelope(fadeClip(), 5)).toBe(1);
+  });
+
+  it('ramps 0→1 over fadeIn window', () => {
+    const c = fadeClip({ fadeIn: 2 });
+    expect(fadeEnvelope(c, 0)).toBe(0);
+    expect(fadeEnvelope(c, 1)).toBeCloseTo(0.5);
+    expect(fadeEnvelope(c, 2)).toBe(1);
+    expect(fadeEnvelope(c, 5)).toBe(1);
+  });
+
+  it('ramps 1→0 over fadeOut window', () => {
+    const c = fadeClip({ fadeOut: 2 });
+    expect(fadeEnvelope(c, 7.9)).toBeCloseTo(1, 1);
+    expect(fadeEnvelope(c, 8)).toBe(1);
+    expect(fadeEnvelope(c, 9)).toBeCloseTo(0.5);
+    expect(fadeEnvelope(c, 10)).toBe(0);
+  });
+
+  it('honors speed (visible duration = effective / speed)', () => {
+    const c = fadeClip({ duration: 20, speed: 2, fadeIn: 2 });
+    // visible duration = 10s; fade envelope uses source-time clipTime
+    expect(fadeEnvelope(c, 4)).toBeCloseTo(1, 5);
+  });
+
+  it('setClipFade clamps to visible duration', () => {
+    const tl = makeTimeline({ clips: [fadeClip()] });
+    const withFade = setClipFade(tl, 'c1', 'in', 999);
+    expect(withFade.clips[0].fadeIn).toBe(10);
+    const cleared = setClipFade(withFade, 'c1', 'in', -1);
+    expect(cleared.clips[0].fadeIn).toBe(0);
+    const out = setClipFade(tl, 'c1', 'out', 1.5);
+    expect(out.clips[0].fadeOut).toBe(1.5);
   });
 });

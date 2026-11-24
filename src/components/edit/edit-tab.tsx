@@ -5,7 +5,6 @@ import { TimelineEditor } from './timeline-editor';
 import { LeftPanel } from './left-panel';
 import { SourceViewer } from './source-viewer';
 import { TimelineViewer } from './timeline-viewer';
-import { ToolSidebar } from './tool-sidebar';
 import { TimelineTabs } from './timeline-tabs';
 import { TimelineBottomBar } from './timeline-bottom-bar';
 import { ResizeHandle } from './resize-handle';
@@ -489,27 +488,7 @@ export function EditTab({ llmJumpRequest = null }: { llmJumpRequest?: LlmJumpReq
         seek(currentTime + FRAME_DURATION);
       } else if (e.code === 'ArrowLeft') {
         e.preventDefault();
-        seek(Math.max(currentTime - FRAME_DURATION, 0));
-      } else if (e.key === 'v' || e.key === 'V') {
-        setActiveTool('select');
-      } else if (e.key === 'a' || e.key === 'A') {
-        setActiveTool('trackForward');
-      } else if (e.key === 'b' || e.key === 'B') {
-        setActiveTool('blade');
-      } else if (e.key === 'y' || e.key === 'Y') {
-        setActiveTool('slip');
-      } else if (e.key === 'u' || e.key === 'U') {
-        setActiveTool('slide');
-      } else if (e.key === 'r' || e.key === 'R') {
-        setActiveTool('ripple');
-      } else if (e.key === 'n' || e.key === 'N') {
-        setActiveTool('roll');
-      } else if (e.key === 'g' || e.key === 'G') {
-        setActiveTool('fillGap');
-      } else if (e.key === 'e' || e.key === 'E') {
-        setActiveTool('extend');
-      } else if (e.key === 'x' || e.key === 'X') {
-        setActiveTool('mask');
+        seek(Math.max(0, currentTime - FRAME_DURATION));
       }
     }
     window.addEventListener('keydown', onKeyDown);
@@ -1019,8 +998,6 @@ export function EditTab({ llmJumpRequest = null }: { llmJumpRequest?: LlmJumpReq
 
       {/* Timeline area */}
       <div className="edit-tab__timeline-area">
-        <ToolSidebar activeTool={activeTool} onToolChange={setActiveTool} />
-
         <div className="edit-tab__timeline-content">
           <TimelineTabs
             timelines={state.timelines.filter((tl) => state.openTimelineIds.has(tl.id))}

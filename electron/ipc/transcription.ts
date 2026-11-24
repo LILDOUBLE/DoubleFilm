@@ -1,16 +1,62 @@
 import { ipcMain, BrowserWindow, app } from 'electron';
 import { fal } from '@fal-ai/client';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import path from 'node:path';
 import os from 'node:os';
 import fs from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { getDb } from './db.js';
 import * as pdb from '../db/project-db.js';
 import { getFfmpegPath } from '../lib/ffmpeg-paths.js';
 
-const PYTHON_BIN = 'python3.12';
+// Windows/mac 通用：不再硬编码上游作者的 macOS venv 路径。
+// faster-whisper 解释器：按候选列表探测（可用 CINEGEN_WHISPER_PYTHON 覆盖）；
+// whisperx 解释器：按候选路径探测存在性（可用 CINEGEN_WHISPERX_PYTHON 覆盖）。
 const WHISPERX_REPO = path.join(os.homedir(), 'Desktop', 'Coding', 'whisperx');
-const WHISPERX_PYTHON = path.join(WHISPERX_REPO, '.venv', 'bin', 'python');
+
+let cachedFasterWhisperPython: string | null | undefined;
+
+function resolveFasterWhisperPython(): string | null {
+  if (cachedFasterWhisperPython !== undefined) return cachedFasterWhisperPython;
+  const candidates = [
+    process.env.CINEGEN_WHISPER_PYTHON,
+    process.env.FASTER_WHISPER_PYTHON,
+    'python3.12',
+    'python',
+    'python3',
+    'D:\\comfyUI\\Comfyui-workfisher-20260808\\python\\python.exe',
+  ].filter((c): c is string => typeof c === 'string' && c.trim().length > 0);
+
+  for (const bin of candidates) {
+    try {
+      const probe = spawnSync(bin, ['-c', 'import faster_whisper'], {
+        timeout: 30_000,
+        windowsHide: true,
+        stdio: ['ignore', 'ignore', 'ignore'],
+      });
+      if (probe.status === 0) {
+        cachedFasterWhisperPython = bin;
+        return bin;
+      }
+    } catch {
+      // try next candidate
+    }
+  }
+  cachedFasterWhisperPython = null;
+  return null;
+}
+
+function resolveWhisperXPython(): string | null {
+  const candidates = [
+    process.env.CINEGEN_WHISPERX_PYTHON,
+    path.join(WHISPERX_REPO, '.venv', 'bin', 'python'),
+    path.join(WHISPERX_REPO, '.venv', 'Scripts', 'python.exe'),
+  ].filter((c): c is string => typeof c === 'string' && c.trim().length > 0);
+  for (const p of candidates) {
+    if (existsSync(p)) return p;
+  }
+  return null;
+}
 
 function resolveRuntimeScript(...segments: string[]): string {
   if (app.isPackaged) {
@@ -382,11 +428,17 @@ function startFastWhisperJob(job: TranscriptionJob, params: {
   job.model = model;
 
   void (async () => {
+    const python = resolveFasterWhisperPython();
+    if (!python) {
+      failJob(job, '找不到带 faster-whisper 的 Python（可设环境变量 CINEGEN_WHISPER_PYTHON 指定）');
+      return;
+    }
     const scriptPath = path.join(os.tmpdir(), `cinegen-whisper-${job.jobId}.py`);
     await fs.writeFile(scriptPath, TRANSCRIBE_SCRIPT, 'utf-8');
 
-    const proc = spawn(PYTHON_BIN, [scriptPath, params.filePath, model, language], {
+    const proc = spawn(python, [scriptPath, params.filePath, model, language], {
       stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
     });
 
     job.status = 'running';
@@ -466,10 +518,17 @@ function startWhisperXJob(job: TranscriptionJob, params: {
   const env = { ...process.env };
   if (process.env.HF_TOKEN) env.HF_TOKEN = process.env.HF_TOKEN;
 
-  const proc = spawn(WHISPERX_PYTHON, args, {
+  const whisperxPython = resolveWhisperXPython();
+  if (!whisperxPython) {
+    failJob(job, `未找到 WhisperX 环境（${WHISPERX_REPO}\\.venv 不存在，可设环境变量 CINEGEN_WHISPERX_PYTHON 指定）`);
+    return;
+  }
+
+  const proc = spawn(whisperxPython, args, {
     cwd: WHISPERX_REPO,
     stdio: ['ignore', 'pipe', 'pipe'],
     env,
+    windowsHide: true,
   });
 
   job.status = 'running';

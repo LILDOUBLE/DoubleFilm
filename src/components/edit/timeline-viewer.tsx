@@ -183,6 +183,18 @@ export function TimelineViewer({
           ref={nativeVideoEnabled ? nativeSurfaceRef : videoContainerRef}
           style={{ position: 'absolute', inset: 0, width: '100%', height: '100%' }}
         />
+        {(() => {
+          // 剪映式字幕预览：播放头时刻的字幕叠加在画面底部
+          const cues = (timeline?.subtitles ?? []).filter((c) => c.startTime <= currentTime && c.endTime > currentTime);
+          if (cues.length === 0) return null;
+          return (
+            <div className="timeline-viewer__subtitle-overlay">
+              {cues.map((c) => (
+                <span key={c.id} className="timeline-viewer__subtitle-line">{c.text}</span>
+              ))}
+            </div>
+          );
+        })()}
         {!nativeVideoEnabled && activeAsset?.type === 'image' && (
           // eslint-disable-next-line @next/next/no-img-element
           <img

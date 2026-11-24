@@ -38,6 +38,7 @@ interface ClipCardProps {
   highlighted?: boolean;
   rippleAffected?: boolean;
   onUpdateClip?: (clipId: string, updates: Partial<Pick<Clip, 'speed' | 'opacity' | 'volume' | 'flipH' | 'flipV'>>) => void;
+  onSetFade?: (clipId: string, side: 'in' | 'out', seconds: number) => void;
   onAddKeyframe?: (clipId: string, property: 'opacity' | 'volume', time: number, value: number) => void;
   onMoveKeyframe?: (clipId: string, index: number, newTime: number) => void;
   onRemoveKeyframe?: (clipId: string, index: number) => void;
@@ -57,6 +58,63 @@ function formatDuration(seconds: number): string {
   const m = Math.floor(seconds / 60);
   const s = Math.floor(seconds % 60);
   return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+/**
+ * 剪映式淡入/淡出角标：选中片段后出现在左上(in)/右上(out)角的小方块，
+ * 水平拖动调整淡化时长（0.1s 步进），双击清零。
+ */
+function FadeCorner({ side, seconds, pxPerSecond, maxSeconds, onSet }: {
+  side: 'in' | 'out';
+  seconds: number;
+  pxPerSecond: number;
+  maxSeconds: number;
+  onSet: (v: number) => void;
+}) {
+  const dragRef = useRef<{ startX: number; orig: number } | null>(null);
+  const [dragging, setDragging] = useState(false);
+
+  const handleDown = (e: React.PointerEvent) => {
+    e.stopPropagation();
+    e.preventDefault();
+    onSelectPreventDefault(e);
+    dragRef.current = { startX: e.clientX, orig: seconds };
+    setDragging(true);
+    const onMove = (ev: PointerEvent) => {
+      const d = dragRef.current;
+      if (!d) return;
+      const dx = (ev.clientX - d.startX) / (pxPerSecond || 1);
+      const delta = side === 'in' ? dx : -dx;
+      const v = Math.max(0, Math.min(maxSeconds, Math.round((d.orig + delta) * 10) / 10));
+      onSet(v);
+    };
+    const onUp = () => {
+      dragRef.current = null;
+      setDragging(false);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  return (
+    <div
+      className={`clip-card__fade-corner clip-card__fade-corner--${side}${seconds > 0 ? ' clip-card__fade-corner--active' : ''}${dragging ? ' clip-card__fade-corner--dragging' : ''}`}
+      title={side === 'in' ? '淡入：向右拖动增加时长，双击清除' : '淡出：向左拖动增加时长，双击清除'}
+      onPointerDown={handleDown}
+      onDoubleClick={(e) => { e.stopPropagation(); onSet(0); }}
+    >
+      {(dragging || seconds > 0) && (
+        <span className="clip-card__fade-badge">{seconds.toFixed(1)}s</span>
+      )}
+    </div>
+  );
+}
+
+function onSelectPreventDefault(e: React.PointerEvent) {
+  (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+  (e.currentTarget as HTMLElement).releasePointerCapture?.(e.pointerId);
 }
 
 export const ClipCard = memo(function ClipCard({
@@ -86,6 +144,7 @@ export const ClipCard = memo(function ClipCard({
   highlighted,
   rippleAffected,
   onUpdateClip,
+  onSetFade,
   onAddKeyframe,
   onMoveKeyframe,
   onRemoveKeyframe,
@@ -392,7 +451,7 @@ export const ClipCard = memo(function ClipCard({
       ref={cardRef}
       className={`clip-card ${typeClass} ${selected ? 'clip-card--selected' : ''}${highlighted ? ' clip-card--track-forward-highlight' : ''}${rippleAffected ? ' clip-card--ripple-affected' : ''}${isPendingMusic || isPendingFillGap || isPendingExtend ? ' clip-card--pending-music' : ''}${isGenerating ? ' clip-card--generating' : ''}${isError ? ' clip-card--error' : ''}`}
       data-clip-id={clip.id}
-      style={{ width: renderWidth, left: renderLeft, ...(trackColor && !selected && !isError ? { borderColor: trackColor } : {}) }}
+      style={{ width: renderWidth, left: renderLeft }}
       onPointerDown={handleMoveDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
@@ -557,6 +616,24 @@ export const ClipCard = memo(function ClipCard({
           className={`clip-card__trim-handle clip-card__trim-handle--right${activeTool === 'extend' ? ' clip-card__trim-handle--extend' : ''}`}
           onPointerDown={handleTrimDown('right')}
         />
+      )}
+      {selected && onSetFade && (
+        <>
+          <FadeCorner
+            side="in"
+            seconds={clip.fadeIn ?? 0}
+            pxPerSecond={pixelsPerSecond}
+            maxSeconds={effectiveDuration}
+            onSet={(v) => onSetFade(clip.id, 'in', v)}
+          />
+          <FadeCorner
+            side="out"
+            seconds={clip.fadeOut ?? 0}
+            pxPerSecond={pixelsPerSecond}
+            maxSeconds={effectiveDuration}
+            onSet={(v) => onSetFade(clip.id, 'out', v)}
+          />
+        </>
       )}
       {clip.keyframes.length > 0 && onMoveKeyframe && onRemoveKeyframe && (
         <KeyframeTrack

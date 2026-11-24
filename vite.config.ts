@@ -46,7 +46,7 @@ function forcePreloadCJS() {
         '--bundle', '--platform=node', '--format=cjs',
         '--external:electron',
         `--outfile=dist-electron/preload.js`,
-      ], { cwd: __dirname, stdio: 'pipe' });
+      ], { cwd: __dirname, stdio: 'pipe', shell: process.platform === 'win32' });
     },
   };
 }

@@ -52,6 +52,8 @@ export interface TimelineRow {
   name: string;
   duration: number;
   created_at: string;
+  /** JSON-serialised SubtitleCue[] (剪映式字幕轨) */
+  subtitles?: string;
 }
 
 export interface TrackRow {
@@ -85,6 +87,8 @@ export interface ClipRow {
   flip_v: number;
   linked_clip_id: string | null;
   created_at: string;
+  fade_in?: number;
+  fade_out?: number;
 }
 
 export interface KeyframeRow {
@@ -150,6 +154,7 @@ export interface FullProjectState {
       tracks: TrackRow[];
       clips: Array<ClipRow & { keyframes: KeyframeRow[] }>;
       transitions: TransitionRow[];
+      markers?: string;
     }
   >;
   activeTimelineId: string;
@@ -182,9 +187,9 @@ const VALID_COLUMNS: Record<string, Set<string>> = {
   projects: new Set(['name', 'created_at', 'updated_at', 'resolution_width', 'resolution_height', 'frame_rate']),
   assets: new Set(['project_id', 'name', 'type', 'file_ref', 'original_path', 'source_url', 'thumbnail_url', 'duration', 'width', 'height', 'fps', 'codec', 'file_size', 'checksum', 'proxy_ref', 'status', 'metadata', 'folder_id', 'created_at']),
   media_folders: new Set(['project_id', 'name', 'parent_id', 'created_at']),
-  timelines: new Set(['project_id', 'name', 'duration', 'created_at']),
+  timelines: new Set(['project_id', 'name', 'duration', 'created_at', 'subtitles']),
   tracks: new Set(['timeline_id', 'name', 'kind', 'color', 'muted', 'solo', 'locked', 'visible', 'volume', 'sort_order']),
-  clips: new Set(['timeline_id', 'track_id', 'asset_id', 'name', 'start_time', 'duration', 'trim_start', 'trim_end', 'speed', 'opacity', 'volume', 'flip_h', 'flip_v', 'linked_clip_id', 'created_at']),
+  clips: new Set(['timeline_id', 'track_id', 'asset_id', 'name', 'start_time', 'duration', 'trim_start', 'trim_end', 'speed', 'opacity', 'volume', 'flip_h', 'flip_v', 'linked_clip_id', 'created_at', 'fade_in', 'fade_out']),
   keyframes: new Set(['clip_id', 'time', 'property', 'value']),
   transitions: new Set(['timeline_id', 'type', 'duration', 'clip_a_id', 'clip_b_id']),
   elements: new Set(['project_id', 'name', 'type', 'description', 'images', 'created_at', 'updated_at']),
@@ -347,9 +352,9 @@ export function getTimelines(db: ProjectDatabase, projectId: string): TimelineRo
 
 export function insertTimeline(db: ProjectDatabase, row: TimelineRow): RunResult {
   return db.run(
-    `INSERT INTO timelines (id, project_id, name, duration, created_at)
-     VALUES (?, ?, ?, ?, ?)`,
-    [row.id, row.project_id, row.name, row.duration, row.created_at],
+    `INSERT INTO timelines (id, project_id, name, duration, created_at, subtitles)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+    [row.id, row.project_id, row.name, row.duration, row.created_at, row.subtitles ?? '[]'],
   );
 }
 
@@ -448,8 +453,8 @@ export function upsertClip(db: ProjectDatabase, row: ClipRow): RunResult {
     `INSERT INTO clips
        (id, timeline_id, track_id, asset_id, name, start_time, duration,
         trim_start, trim_end, speed, opacity, volume, flip_h, flip_v,
-        linked_clip_id, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        linked_clip_id, created_at, fade_in, fade_out)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
        timeline_id    = excluded.timeline_id,
        track_id       = excluded.track_id,
@@ -464,7 +469,9 @@ export function upsertClip(db: ProjectDatabase, row: ClipRow): RunResult {
        volume         = excluded.volume,
        flip_h         = excluded.flip_h,
        flip_v         = excluded.flip_v,
-       linked_clip_id = excluded.linked_clip_id`,
+       linked_clip_id = excluded.linked_clip_id,
+       fade_in        = excluded.fade_in,
+       fade_out       = excluded.fade_out`,
     [
       row.id,
       row.timeline_id,
@@ -482,6 +489,8 @@ export function upsertClip(db: ProjectDatabase, row: ClipRow): RunResult {
       row.flip_v,
       row.linked_clip_id,
       row.created_at,
+      row.fade_in ?? 0,
+      row.fade_out ?? 0,
     ],
   );
 }
@@ -834,9 +843,9 @@ export function saveFullProject(
 
     for (const tl of state.timelines) {
       if (existingTimelineIds.has(tl.id)) {
-        updateTimeline(db, tl.id, { name: tl.name, duration: tl.duration });
+        updateTimeline(db, tl.id, { name: tl.name, duration: tl.duration, subtitles: tl.subtitles ?? '[]' });
       } else {
-        const { tracks: _t, clips: _c, transitions: _tr, ...tlRow } = tl;
+        const { tracks: _t, clips: _c, transitions: _tr, markers: _m, ...tlRow } = tl;
         insertTimeline(db, tlRow);
       }
 

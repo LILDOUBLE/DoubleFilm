@@ -9,7 +9,7 @@ it('opens the current page selector, navigates, and dismisses with Escape or out
   fireEvent.click(trigger);
   const menu = screen.getByRole('menu', { name: 'Navigate to page' });
   expect(within(menu).getByRole('menuitemradio', { name: 'Spaces' })).toHaveAttribute('aria-checked', 'true');
-  fireEvent.click(within(menu).getByRole('menuitemradio', { name: 'Edit' }));
+  fireEvent.click(within(menu).getByRole('menuitemradio', { name: '剪辑' }));
   expect(navigate).toHaveBeenCalledWith('edit');
   expect(screen.queryByRole('menu')).not.toBeInTheDocument();
   fireEvent.click(trigger);

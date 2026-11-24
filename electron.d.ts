@@ -191,8 +191,11 @@ export interface ElectronAPI {
         speed: number;
         volume: number;
         type: 'video' | 'audio' | 'image';
+        fadeIn?: number;
+        fadeOut?: number;
       }>;
       totalDuration: number;
+      subtitles?: Array<{ start: number; end: number; text: string }>;
     }) => Promise<ExportJob>;
     poll: (id: string) => Promise<ExportJob>;
     cancel: (id: string) => Promise<{ ok: boolean }>;

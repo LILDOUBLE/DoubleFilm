@@ -27,6 +27,8 @@ export function ExportTab() {
         speed: clip.speed || 1,
         volume: clip.volume ?? 1,
         type: asset.type,
+        fadeIn: clip.fadeIn ?? 0,
+        fadeOut: clip.fadeOut ?? 0,
       }];
     });
   }, [activeTimeline.clips, state.assets]);
@@ -47,6 +49,7 @@ export function ExportTab() {
         fps,
         clips: exportClips,
         totalDuration,
+        subtitles: (activeTimeline.subtitles ?? []).map((c) => ({ start: c.startTime, end: c.endTime, text: c.text })),
       });
       dispatch({ type: 'ADD_EXPORT', exportJob: job });
     } catch (error) {

@@ -1,7 +1,7 @@
 import type { Timeline, Clip, Track } from '@/types/timeline';
 import type { Asset } from '@/types/project';
 import { clipEffectiveDuration, clipEndTime } from '@/types/timeline';
-import { interpolateProperty } from './timeline-operations';
+import { interpolateProperty, fadeEnvelope } from './timeline-operations';
 import { toFileUrl } from '@/lib/utils/file-url';
 import { mediaDebug, mediaDebugWarn } from '@/lib/debug/media-debug';
 
@@ -78,6 +78,9 @@ export class PlaybackEngine {
 
   // Mute/solo cache
   private mutedTrackIds = new Set<string>();
+
+  // 隐藏轨道（剪映眼睛按钮）：只关画面，不关声音
+  private hiddenTrackIds = new Set<string>();
 
   // Asset lookup cache (rebuilt on setAssets)
   private assetMap = new Map<string, Asset>();
@@ -696,7 +699,7 @@ export class PlaybackEngine {
 
     // Collect all active visual clips on video tracks
     const activeVisuals = this.getActiveClips().filter(
-      (e) => (e.asset.type === 'video' || e.asset.type === 'image') && this.videoTrackIds.has(e.clip.trackId),
+      (e) => (e.asset.type === 'video' || e.asset.type === 'image') && this.videoTrackIds.has(e.clip.trackId) && !this.hiddenTrackIds.has(e.clip.trackId),
     );
     const activeClipIds = new Set(activeVisuals.map((e) => e.clip.id));
 
@@ -738,6 +741,9 @@ export class PlaybackEngine {
       // Keyframed opacity
       const clipTime = this._currentTime - entry.clip.startTime;
       let opacity = interpolateProperty(entry.clip, 'opacity', clipTime);
+
+      // 剪映式淡入淡出角标（乘性包络）
+      opacity *= fadeEnvelope(entry.clip, clipTime);
 
       // Transition effects (dissolve/fade)
       opacity = this.applyTransitionOpacity(entry.clip, opacity);
@@ -998,7 +1004,7 @@ export class PlaybackEngine {
       const clipTime = this._currentTime - entry.clip.startTime;
       const kfVolume = interpolateProperty(entry.clip, 'volume', clipTime);
       const trackVol = this.trackVolumes.get(entry.clip.trackId) ?? 1;
-      const vol = Math.max(0, kfVolume * trackVol);
+      const vol = Math.max(0, kfVolume * trackVol * fadeEnvelope(entry.clip, clipTime));
 
       // Route linked scratch audio through the exact paired visual clip when
       // that HTML video element is active and shares timing with the audio clip.
@@ -1097,7 +1103,9 @@ export class PlaybackEngine {
     if (!this.timeline) return;
     const hasSolo = this.timeline.tracks.some((t) => t.solo);
     this.mutedTrackIds.clear();
+    this.hiddenTrackIds.clear();
     for (const track of this.timeline.tracks) {
+      if (track.visible === false) this.hiddenTrackIds.add(track.id);
       if (hasSolo ? !track.solo : track.muted) {
         this.mutedTrackIds.add(track.id);
       }

@@ -12,7 +12,7 @@ export const PROJECT_TABS: { id: ProjectTab; label: string }[] = [
   { id: 'elements', label: 'Elements' },
   { id: 'create', label: 'Spaces' },
   { id: 'director', label: 'Director' },
-  { id: 'edit', label: 'Edit' },
+  { id: 'edit', label: '剪辑' },
   { id: 'llm', label: 'LLM' },
   { id: 'export', label: 'Export' },
 ];

@@ -9895,6 +9895,7 @@ input[type='range']::-moz-range-track {
   background: var(--bg-raised);
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   position: relative; cursor: pointer; touch-action: none; user-select: none; overflow: hidden;
+  z-index: 6;
 }
 
 /* 4-tier tick hierarchy */
@@ -9955,14 +9956,23 @@ input[type='range']::-moz-range-track {
 
 .timeline-editor__playhead-head {
   position: absolute; top: 0; width: 2px; height: 100%;
-  background: var(--accent);
-  transform: translateX(-1px); z-index: 6; pointer-events: none;
+  background: #ffffff;
+  transform: translateX(-1px); z-index: 8; pointer-events: none;
 }
+/* 瘦长空心盾牌（剪映式）：白色描边、中间镂空，竖线不穿过盾牌 */
 .timeline-editor__playhead-head::before {
   content: ''; position: absolute; top: 0; left: -5px;
-  width: 12px; height: 10px;
-  background: var(--accent);
-  clip-path: polygon(0 0, 100% 0, 50% 100%);
+  width: 12px; height: 17px;
+  background: #ffffff;
+  clip-path: polygon(0 0, 100% 0, 100% 62%, 50% 100%, 0 62%);
+  z-index: 2;
+}
+.timeline-editor__playhead-head::after {
+  content: ''; position: absolute; top: 1.6px; left: -3.4px;
+  width: 8.8px; height: 13.9px;
+  background: var(--bg-raised);
+  clip-path: polygon(0 0, 100% 0, 100% 62%, 50% 100%, 0 62%);
+  z-index: 3;
 }
 
 .timeline-editor__tracks {
@@ -9970,17 +9980,19 @@ input[type='range']::-moz-range-track {
 }
 .timeline-editor__playhead {
   position: absolute; top: 0; bottom: 0; width: 2px;
-  background: var(--accent); z-index: 5; pointer-events: none;
+  background: #ffffff; z-index: 5; pointer-events: none;
   transform: translateX(-1px);
+  box-shadow: 0 0 4px rgba(255, 255, 255, 0.45);
 }
 .timeline-editor__playhead-clip {
   position: absolute; top: 0; bottom: 0; right: 0;
-  z-index: 20; pointer-events: none; overflow: hidden;
+  z-index: 4; pointer-events: none; overflow: hidden;
 }
 .timeline-editor__playhead--global {
   position: absolute; top: 0; bottom: 0; width: 2px;
-  background: var(--accent); pointer-events: none;
+  background: #ffffff; pointer-events: none;
   transform: translateX(-1px);
+  box-shadow: 0 0 4px rgba(255, 255, 255, 0.45);
 }
 
 .timeline-editor__add-track-btn { background: transparent; border: 1px dashed var(--border-medium); border-radius: var(--radius-sm); color: var(--text-tertiary); padding: 6px 16px; font-size: 12px; cursor: pointer; width: 100%; transition: border-color var(--transition-fast), color var(--transition-fast); }
@@ -9992,8 +10004,13 @@ input[type='range']::-moz-range-track {
 }
 
 /* Track Row */
-.track-row { display: flex; border-bottom: 1px solid var(--border-subtle); flex-shrink: 0; }
-.track-row__label { width: 150px; flex-shrink: 0; padding: 4px 8px; display: flex; flex-direction: column; justify-content: center; gap: 2px; font-size: 12px; color: var(--text-secondary); background: var(--bg-raised); border-right: 1px solid var(--border-subtle); border-bottom: 1px solid var(--border-subtle); margin-bottom: -1px; position: sticky; left: 0; z-index: 12; cursor: default; overflow: hidden; }
+.track-row { display: flex; border-bottom: 1px solid rgba(255, 255, 255, 0.04); flex-shrink: 0; }
+/* 剪映式素材分类条 */
+.mp__category-bar { display: flex; gap: 2px; padding: 4px 8px 0; border-bottom: 1px solid rgba(255,255,255,0.06); }
+.mp__category-tab { background: transparent; border: none; border-bottom: 2px solid transparent; color: var(--text-tertiary); font-size: 12px; padding: 4px 10px 6px; cursor: pointer; transition: color var(--transition-fast), border-color var(--transition-fast); }
+.mp__category-tab:hover { color: var(--text-secondary); }
+.mp__category-tab--active { color: #ffffff; border-bottom-color: #ffffff; }
+.track-row__label { width: 150px; flex-shrink: 0; padding: 4px 8px; display: flex; flex-direction: column; justify-content: center; gap: 2px; font-size: 12px; color: var(--text-secondary); background: var(--bg-raised); border-right: 1px solid rgba(255, 255, 255, 0.06); border-bottom: 1px solid rgba(255, 255, 255, 0.04); margin-bottom: -1px; position: sticky; left: 0; z-index: 12; cursor: default; overflow: hidden; }
 .track-row__label-top { display: flex; align-items: center; gap: 4px; overflow: hidden; }
 .track-row__label-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; flex: 1; min-width: 0; }
 .track-row__label-input { width: 100%; background: transparent; border: 1px solid var(--accent); border-radius: var(--radius-sm); color: var(--text-primary); font-size: 12px; padding: 2px 4px; outline: none; }
@@ -10159,13 +10176,15 @@ input[type='range']::-moz-range-track {
   border-radius: 10px;
 }
 
-.track-row__lock-btn, .track-row__mute-btn, .track-row__solo-btn { display: flex; align-items: center; gap: 2px; background: transparent; border: 1px solid var(--border-medium); border-radius: var(--radius-sm); color: var(--text-tertiary); padding: 2px 4px; font-size: 9px; font-weight: 600; cursor: pointer; line-height: 1; transition: all var(--transition-fast); }
-.track-row__lock-btn:hover { border-color: var(--text-secondary); color: var(--text-secondary); }
-.track-row__lock-btn--active { background: rgba(99, 179, 237, 0.2); border-color: rgb(99, 179, 237); color: rgb(99, 179, 237); }
-.track-row__mute-btn:hover { border-color: var(--text-secondary); color: var(--text-secondary); }
-.track-row__mute-btn--active { background: rgba(239, 68, 68, 0.2); border-color: rgb(239, 68, 68); color: rgb(239, 68, 68); }
+.track-row__lock-btn, .track-row__mute-btn, .track-row__solo-btn, .track-row__vis-btn { display: flex; align-items: center; gap: 2px; background: transparent; border: none; border-radius: var(--radius-sm); color: var(--text-tertiary); padding: 2px; font-size: 9px; font-weight: 600; cursor: pointer; line-height: 1; transition: all var(--transition-fast); }
+.track-row__vis-btn:hover, .track-row__lock-btn:hover, .track-row__mute-btn:hover { color: var(--text-secondary); }
+.track-row__vis-btn--hidden { color: var(--error); }
+.track-row__lock-btn--active { color: rgb(99, 179, 237); }
+.track-row__mute-btn--active { color: rgb(239, 68, 68); }
 .track-row__solo-btn:hover { border-color: var(--text-secondary); color: var(--text-secondary); }
 .track-row__solo-btn--active { background: rgba(234, 179, 8, 0.2); border-color: rgb(234, 179, 8); color: rgb(234, 179, 8); }
+/* 剪映式「主轨」徽标 */
+.track-row__main-badge { flex-shrink: 0; font-size: 9px; color: var(--text-secondary); background: rgba(255, 255, 255, 0.12); border-radius: 3px; padding: 1px 4px; line-height: 1.4; }
 .track-row[data-locked] .track-row__label { background: rgba(128, 128, 128, 0.15); }
 .track-row[data-locked] .track-row__label-text { opacity: 0.5; }
 .track-row[data-locked] .track-row__clips { pointer-events: none; opacity: 0.5; }
@@ -10244,8 +10263,8 @@ input[type='range']::-moz-range-track {
 /* Clip Card */
 .clip-card { position: absolute; top: 8px; bottom: 8px; min-width: 0; border-radius: var(--radius-md); overflow: hidden; cursor: grab; border: 2px solid transparent; transition: border-color var(--transition-fast); background: var(--bg-elevated); touch-action: none; user-select: none; }
 .clip-card:active { cursor: grabbing; }
-.clip-card--image { border-color: var(--port-image); }
-.clip-card--audio { border-color: var(--accent); background: linear-gradient(135deg, rgba(200,170,80,0.15), rgba(200,170,80,0.05)); }
+.clip-card--image { border-color: transparent; }
+.clip-card--audio { border-color: transparent; background: linear-gradient(135deg, rgba(200,170,80,0.15), rgba(200,170,80,0.05)); }
 .clip-card__audio-bg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--text-secondary); pointer-events: none; }
 .clip-card__gain-hitbox {
   position: absolute;
@@ -10369,7 +10388,7 @@ input[type='range']::-moz-range-track {
   background: linear-gradient(180deg, rgba(84, 12, 12, 0.15), rgba(115, 18, 18, 0.88));
 }
 .clip-card__waveform { position: absolute; inset: 0; pointer-events: none; display: block; }
-.clip-card--video { border-color: var(--port-video); }
+.clip-card--video { border-color: transparent; }
 .clip-card--video .clip-card__thumb {
   width: auto;
   height: 100%;
@@ -10396,7 +10415,7 @@ input[type='range']::-moz-range-track {
   z-index: 1;
   pointer-events: none;
 }
-.clip-card--selected { border-color: var(--port-number) !important; box-shadow: 0 0 0 2px rgba(91, 143, 212, 0.4), 0 0 16px rgba(91, 143, 212, 0.3); }
+.clip-card--selected { border-color: #ffffff !important; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.35), 0 0 10px rgba(0, 0, 0, 0.55); }
 .clip-card__thumb { width: 100%; height: 100%; object-fit: cover; position: absolute; inset: 0; opacity: 0.7; pointer-events: none; }
 .clip-card__thumb--placeholder { opacity: 0.34; filter: saturate(0.8) brightness(0.92); }
 .clip-card__thumb--empty {
@@ -10511,14 +10530,28 @@ input[type='range']::-moz-range-track {
   100% { transform: scale(1.1); opacity: 1; }
 }
 .filmstrip-bg { position: absolute; inset: 0; opacity: 0.4; pointer-events: none; border-radius: inherit; }
-.clip-card__overlay { position: absolute; bottom: 0; left: 0; right: 0; padding: 4px 8px; background: rgba(0,0,0,0.95); display: flex; justify-content: space-between; align-items: center; pointer-events: none; }
-.clip-card__name { font-size: 11px; color: var(--text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.clip-card__duration { font-size: 10px; font-family: var(--font-mono); color: var(--text-secondary); }
+/* 剪映式：片段顶部窄信息条（名称+时长） */
+.clip-card__overlay { position: absolute; top: 0; left: 0; right: 0; height: 16px; padding: 0 6px; background: linear-gradient(180deg, rgba(0,0,0,0.72), rgba(0,0,0,0.35)); display: flex; justify-content: space-between; align-items: center; pointer-events: none; gap: 8px; }
+.clip-card__name { font-size: 10px; color: rgba(255,255,255,0.92); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.clip-card__duration { font-size: 9px; font-family: var(--font-mono); color: rgba(255,255,255,0.65); flex-shrink: 0; }
 .clip-card__trim-handle { position: absolute; top: 0; bottom: 0; width: 10px; cursor: col-resize; opacity: 0; transition: opacity var(--transition-fast); background: var(--accent); z-index: 2; touch-action: none; }
 .clip-card:hover .clip-card__trim-handle { opacity: 0.6; }
 .clip-card__trim-handle:hover { opacity: 1 !important; }
 .clip-card__trim-handle--left { left: 0; border-radius: var(--radius-md) 0 0 var(--radius-md); }
 .clip-card__trim-handle--right { right: 0; border-radius: 0 var(--radius-md) var(--radius-md) 0; }
+/* 剪映式：选中片段两端常亮白色粗把手 */
+.clip-card--selected .clip-card__trim-handle {
+  opacity: 1;
+  background: transparent;
+  display: flex; align-items: center;
+}
+.clip-card--selected .clip-card__trim-handle::before {
+  content: ''; width: 4px; height: 60%;
+  background: #ffffff; border-radius: 2px;
+  box-shadow: 0 0 3px rgba(0, 0, 0, 0.5);
+}
+.clip-card--selected .clip-card__trim-handle--left::before { margin-left: 2px; }
+.clip-card--selected .clip-card__trim-handle--right::before { margin-left: auto; margin-right: 2px; }
 .clip-card__trim-handle--extend { cursor: ew-resize; }
 .clip-card__delete { position: absolute; top: 4px; right: 4px; width: 18px; height: 18px; border-radius: 50%; background: rgba(0,0,0,0.6); border: none; color: var(--text-secondary); font-size: 14px; line-height: 1; display: flex; align-items: center; justify-content: center; cursor: pointer; opacity: 0; transition: opacity var(--transition-fast), background var(--transition-fast); z-index: 3; padding: 0; }
 .clip-card:hover .clip-card__delete { opacity: 1; }
@@ -24416,3 +24449,201 @@ input[type='range']::-moz-range-track {
   .studio-prompt-editor__footer button { min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) { .studio-prompt-editor__spin { animation: none; } }
+
+/* ---- 剪映式字幕轨 ---- */
+.timeline-editor__subtitle-lane {
+  flex-shrink: 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  background: var(--bg-raised);
+  position: relative;
+}
+.timeline-editor__scroll--subtitles {
+  overflow-x: hidden;
+  overflow-y: hidden;
+  height: 44px;
+}
+.timeline-editor__subtitle-content {
+  position: relative;
+  height: 44px;
+}
+.timeline-editor__subtitle-label {
+  position: sticky;
+  left: 0;
+  z-index: 12;
+  width: 150px;
+  height: 44px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px;
+  background: var(--bg-raised);
+  border-right: 1px solid rgba(255, 255, 255, 0.06);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.timeline-editor__subtitle-label-text { flex-shrink: 0; }
+.timeline-editor__subtitle-actions { display: inline-flex; gap: 3px; margin-left: auto; }
+.timeline-editor__subtitle-btn {
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 4px;
+  color: var(--text-tertiary);
+  font-size: 10px;
+  padding: 2px 5px;
+  cursor: pointer;
+  line-height: 1.2;
+}
+.timeline-editor__subtitle-btn:hover { color: #ffffff; border-color: rgba(255, 255, 255, 0.4); }
+.timeline-editor__subtitle-cue {
+  position: absolute;
+  top: 7px;
+  height: 30px;
+  background: rgba(48, 128, 255, 0.28);
+  border: 1px solid rgba(120, 180, 255, 0.45);
+  border-radius: 4px;
+  color: #ffffff;
+  font-size: 11px;
+  display: flex;
+  align-items: center;
+  padding: 0 6px;
+  cursor: grab;
+  overflow: hidden;
+  user-select: none;
+}
+.timeline-editor__subtitle-cue:hover { background: rgba(48, 128, 255, 0.4); }
+.timeline-editor__subtitle-cue--selected {
+  border-color: #ffffff;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.35);
+}
+.timeline-editor__subtitle-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+.timeline-editor__subtitle-input {
+  width: 100%;
+  background: rgba(0, 0, 0, 0.55);
+  border: none;
+  outline: none;
+  color: #ffffff;
+  font-size: 11px;
+}
+.timeline-editor__subtitle-resize {
+  position: absolute;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  cursor: ew-resize;
+}
+.timeline-editor__subtitle-empty {
+  position: absolute;
+  left: 162px;
+  top: 0;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  pointer-events: none;
+}
+.timeline-editor__playhead--subtitle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: #ffffff;
+  box-shadow: 0 0 4px rgba(255, 255, 255, 0.45);
+  pointer-events: none;
+  z-index: 6;
+}
+.timeline-editor__sub-notice {
+  position: absolute;
+  left: 50%;
+  bottom: 56px;
+  transform: translateX(-50%);
+  background: rgba(0, 0, 0, 0.82);
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 6px;
+  padding: 6px 14px;
+  font-size: 12px;
+  z-index: 40;
+  pointer-events: none;
+}
+
+/* 预览窗字幕叠加 */
+.timeline-viewer__subtitle-overlay {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 8%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  z-index: 30;
+  pointer-events: none;
+}
+.timeline-viewer__subtitle-line {
+  background: rgba(0, 0, 0, 0.55);
+  color: #ffffff;
+  font-size: clamp(14px, 2.4vw, 22px);
+  font-weight: 600;
+  padding: 3px 12px;
+  border-radius: 4px;
+  max-width: 90%;
+  text-align: center;
+  line-height: 1.35;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+}
+
+/* ---- 剪映式淡入淡出角标（选中片段左上/右上） ---- */
+.clip-card__fade-corner {
+  position: absolute;
+  top: 2px;
+  width: 14px;
+  height: 12px;
+  z-index: 8;
+  cursor: ew-resize;
+  opacity: 0;
+  transition: opacity var(--transition-fast);
+}
+.clip-card--selected .clip-card__fade-corner { opacity: 0.85; }
+.clip-card__fade-corner:hover, .clip-card__fade-corner--active, .clip-card__fade-corner--dragging { opacity: 1; }
+.clip-card__fade-corner--in {
+  left: 2px;
+  background: linear-gradient(90deg, #ffffff 0%, rgba(255, 255, 255, 0.15) 100%);
+  clip-path: polygon(0 0, 100% 0, 0 100%);
+}
+.clip-card__fade-corner--in.clip-card__fade-corner--active,
+.clip-card__fade-corner--in.clip-card__fade-corner--dragging {
+  clip-path: none;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.9);
+}
+.clip-card__fade-corner--out {
+  right: 2px;
+  background: linear-gradient(270deg, #ffffff 0%, rgba(255, 255, 255, 0.15) 100%);
+  clip-path: polygon(0 0, 100% 0, 100% 100%);
+}
+.clip-card__fade-corner--out.clip-card__fade-corner--active,
+.clip-card__fade-corner--out.clip-card__fade-corner--dragging {
+  clip-path: none;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.9);
+}
+.clip-card__fade-badge {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(0, 0, 0, 0.8);
+  color: #ffffff;
+  font-size: 9px;
+  padding: 1px 4px;
+  border-radius: 3px;
+  white-space: nowrap;
+  pointer-events: none;
+}

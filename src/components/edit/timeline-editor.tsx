@@ -4,8 +4,9 @@ import { useState, useCallback, useRef, useMemo, useEffect, useLayoutEffect } fr
 import { createPortal } from 'react-dom';
 import { useWorkspace, getActiveTimeline } from '@/components/workspace/workspace-shell';
 import { TrackRow } from './track-row';
-import { formatTimecode } from './time-ruler';
+import { formatTimecode, formatRulerTime } from './time-ruler';
 import { MusicGenerationPopup } from './music-generation-popup';
+import { TimelineToolbar } from './timeline-toolbar';
 import { FillGapModal } from './fill-gap-modal';
 import { ExtendModal } from './extend-modal';
 import { FrameChatModal, type FrameChatPlaceResult } from './frame-chat-modal';
@@ -13,11 +14,15 @@ import { useTimelineDrag } from './use-timeline-drag';
 import {
   removeClip,
   splitAllTracks,
+  splitClip,
+  trimEdgeAtTime,
   trimClip,
   moveClip,
   duplicateClips,
   snapToHalfSecond,
   addClipToTrack,
+  addClipToTrackAutoStack,
+  stackClipsAboveConflicts,
   addTrack,
   addTrackAbove,
   removeTrack,
@@ -28,9 +33,11 @@ import {
   updateClipProperties,
   syncClips,
   linkClips,
-  unlinkClips,
+  unlinkAllFromClip,
   getLinkedIds,
+  setClipFade,
 } from '@/lib/editor/timeline-operations';
+import { importTranscriptionSubtitles, moveSubtitle, deleteSubtitle, updateSubtitleText, subtitlesToSrt } from '@/lib/editor/subtitle-operations';
 import { SyncAudioDialog } from './sync-audio-dialog';
 import { extractWaveformPeaks } from '@/lib/editor/waveform';
 import { generateId } from '@/lib/utils/ids';
@@ -113,6 +120,8 @@ export function TimelineEditor({
 
   // VA split: fraction of available space allocated to video tracks (0.2–0.8)
   const [vaSplit, setVaSplit] = useState(initialVaSplit);
+  // 分隔条布局真相源：拖动期间命令式更新（不进 React state，避免每事件全编辑器重渲染）
+  const vaSplitRef = useRef(initialVaSplit);
 
   // Music tool state
   const [musicRange, setMusicRange] = useState<{ left: number; width: number; trackId: string | null; trackTop: number; trackHeight: number } | null>(null);
@@ -265,6 +274,8 @@ export function TimelineEditor({
   const pxPerSecondRef = useRef(pxPerSecond);
   const prevPxPerSecondRef = useRef(pxPerSecond);
   pxPerSecondRef.current = pxPerSecond;
+  const snapEnabledRef = useRef(snapEnabled);
+  snapEnabledRef.current = snapEnabled;
   const currentTimeRef = useRef(currentTime);
   currentTimeRef.current = currentTime;
   const trackHeightRef = useRef(trackHeight);
@@ -286,7 +297,7 @@ export function TimelineEditor({
     ruler.scrollLeft = newScroll;
 
     // Sync other scroll containers
-    const targets = [videoScrollRef.current, audioScrollRef.current];
+    const targets = [videoScrollRef.current, audioScrollRef.current, subScrollRef.current];
     for (const t of targets) {
       if (t) t.scrollLeft = newScroll;
     }
@@ -402,6 +413,7 @@ export function TimelineEditor({
 
   useEffect(() => {
     setVaSplit(initialVaSplit);
+    vaSplitRef.current = initialVaSplit;
   }, [initialVaSplit]);
 
   useEffect(() => {
@@ -484,22 +496,21 @@ export function TimelineEditor({
 
       // Audio assets must go on audio tracks — redirect if dropped on a video track
       if (asset.type === 'audio' && targetTrack && targetTrack.kind === 'video') {
-        const audioTrack = tl.tracks.find((t) => t.kind === 'audio');
-        if (audioTrack) {
-          setTimeline(addClipToTrack(tl, audioTrack.id, asset, snappedStart));
-        } else {
-          // Create an audio track via addClipToTrack on the first audio track it finds/creates
+        let audioTrack = tl.tracks.find((t) => t.kind === 'audio');
+        if (!audioTrack) {
           const withAudioTrack = addTrack(tl, 'audio');
-          const newAudioTrack = withAudioTrack.tracks.find((t) => t.kind === 'audio');
-          if (newAudioTrack) {
-            setTimeline(addClipToTrack(withAudioTrack, newAudioTrack.id, asset, snappedStart));
+          audioTrack = withAudioTrack.tracks.find((t) => t.kind === 'audio');
+          if (audioTrack) {
+            setTimeline(addClipToTrackAutoStack(withAudioTrack, audioTrack.id, asset, snappedStart).timeline);
           }
+        } else {
+          setTimeline(addClipToTrackAutoStack(tl, audioTrack.id, asset, snappedStart).timeline);
         }
         probeAssetDuration(asset);
         return;
       }
 
-      setTimeline(addClipToTrack(tl, trackId, asset, snappedStart));
+      setTimeline(addClipToTrackAutoStack(tl, trackId, asset, snappedStart).timeline);
       probeAssetDuration(asset);
     },
     [setTimeline, snapTime, probeAssetDuration],
@@ -645,6 +656,13 @@ export function TimelineEditor({
 
   // Document-level pointermove/pointerup for smooth cross-track clip dragging.
   // This lives in TimelineEditor so it survives ClipCard unmount/remount across tracks.
+  // 避让档案：clipId → 被避让挤走前的轨道。选择集未变时，把片段往回拖可优先回到该轨。
+  const lastAvoidanceRef = useRef<Map<string, string>>(new Map());
+  const selectionKey = useMemo(() => [...selectedClipIds].sort().join(','), [selectedClipIds]);
+  useEffect(() => {
+    // 换了选择（含清空）即过期：回位偏好只对"同一次选择内的往返拖动"生效
+    lastAvoidanceRef.current = new Map();
+  }, [selectionKey]);
   useEffect(() => {
     const handleDocPointerMove = (e: PointerEvent) => {
       const drag = moveDragRef.current;
@@ -707,6 +725,21 @@ export function TimelineEditor({
       }
 
       let tl = timelineRef.current;
+
+      // 跨类型修正：视频片段只能落在视频轨、音频只能落音频轨。
+      // 分段布局里向下拖视频会越界命中音频轨行，直接落会把片段"拖没"到音频区——
+      // 钳制到同类型轨组的边缘轨：视频组里数组首位(V1)在视觉最下、音频组里数组首位(A1)在视觉最上，
+      // 两种越界（视频往下、音频往上）都取 sameKind[0]。
+      if (targetTrackId) {
+        const kindCheckClip = tl.clips.find((c) => c.id === drag.clipId);
+        const kindCurTrack = tl.tracks.find((t) => t.id === kindCheckClip?.trackId);
+        const kindTgtTrack = tl.tracks.find((t) => t.id === targetTrackId);
+        if (kindCheckClip && kindCurTrack && kindTgtTrack && kindTgtTrack.kind !== kindCurTrack.kind) {
+          const sameKind = tl.tracks.filter((t) => t.kind === kindCurTrack.kind);
+          if (sameKind.length > 0) targetTrackId = sameKind[0].id;
+        }
+      }
+
       if (drag.duplicate && !drag.duplicatedClipIds) {
         if (Math.abs(dx) < 2) return;
 
@@ -839,6 +872,65 @@ export function TimelineEditor({
       if (!drag) return;
       moveDragRef.current = null;
       setMoveSnapX(null);
+      // 松手落定：先冲刷未完成的 RAF 位移，再对移动组做剪映式避让
+      // （与已有片段重叠 → 自动在其轨道上方插新轨挤开；联动音频同样退让）
+      if (moveRafRef.current) {
+        cancelAnimationFrame(moveRafRef.current);
+        moveRafRef.current = null;
+      }
+      const pending = pendingMoveRef.current;
+      pendingMoveRef.current = null;
+      let tl = timelineRef.current;
+      if (pending) {
+        const selected = selectedClipIdsRef.current;
+        if (selected.size > 1 && selected.has(pending.clipId)) {
+          tl = applyGroupedMove(
+            tl,
+            getDragMoverIds(tl, [...selected], pending.clipId),
+            pending.clipId,
+            pending.trackId,
+            pending.startTime,
+            false,
+          );
+        } else {
+          tl = moveClip(tl, pending.clipId, pending.trackId, pending.startTime);
+        }
+      }
+      const movedIds = new Set<string>();
+      const addWithLinked = (cid: string) => {
+        const c = tl.clips.find((x) => x.id === cid);
+        if (!c) return;
+        movedIds.add(c.id);
+        for (const lid of c.linkedClipIds ?? []) movedIds.add(lid);
+      };
+      if (drag.duplicatedClipIds) drag.duplicatedClipIds.forEach(addWithLinked);
+      else {
+        // 多选成组拖动：整组（含各成员联动音频）都算移动片段，
+        // 否则组员之间会互相当成固定障碍而错误避让
+        const selected = selectedClipIdsRef.current;
+        if (selected.size > 1 && selected.has(drag.clipId)) selected.forEach(addWithLinked);
+        addWithLinked(drag.clipId);
+      }
+      // 记录避让前的轨道（=本次落定意图轨），供"选择未变、往回拖"时优先回位
+      const preAvoidTrack = new Map<string, string>();
+      for (const mid of movedIds) {
+        const c = tl.clips.find((x) => x.id === mid);
+        if (c) preAvoidTrack.set(mid, c.trackId);
+      }
+      // 上一次避让把片段挤去了别的轨且选择没变 → 优先回让位前的轨
+      for (const [cid, tid] of lastAvoidanceRef.current) {
+        if (preAvoidTrack.has(cid)) preAvoidTrack.set(cid, tid);
+      }
+      tl = stackClipsAboveConflicts(tl, [...movedIds], drag.clipId, preAvoidTrack);
+      // 更新避让档案：本次仍被挤离意图轨的片段记下来；回到意图轨的销案
+      const nextAvoidance = new Map<string, string>();
+      for (const [cid, intendedTrack] of preAvoidTrack) {
+        const c = tl.clips.find((x) => x.id === cid);
+        if (c && c.trackId !== intendedTrack) nextAvoidance.set(cid, intendedTrack);
+      }
+      lastAvoidanceRef.current = nextAvoidance;
+      setTimelineRef.current(tl);
+      timelineRef.current = tl;
       // Temp tracks stay if the user released above — they're already real tracks now.
       // If user dragged back down, they were already removed during pointermove.
     };
@@ -890,6 +982,13 @@ export function TimelineEditor({
   const handleUpdateClipProps = useCallback(
     (clipId: string, updates: Partial<Pick<TimelineClip, 'speed' | 'opacity' | 'volume' | 'flipH' | 'flipV'>>) => {
       setTimeline(updateClipProperties(timelineRef.current, clipId, updates));
+    },
+    [setTimeline],
+  );
+
+  const handleSetFade = useCallback(
+    (clipId: string, side: 'in' | 'out', seconds: number) => {
+      setTimeline(setClipFade(timelineRef.current, clipId, side, seconds));
     },
     [setTimeline],
   );
@@ -1113,9 +1212,259 @@ export function TimelineEditor({
     closeClipCtxMenu();
   }, [setTimeline, onSelectClips, closeClipCtxMenu]);
 
+  // ── 剪映式工具栏动作 ──
+
+  const handleToolbarSplit = useCallback(() => {
+    const tl = timelineRef.current;
+    const time = currentTimeRef.current;
+    const sel = selectedClipIdsRef.current;
+    if (sel.size === 0) {
+      // 未选择任何片段：退回剪映行为——切播放头处所有跨线片段
+      setTimeline(splitAllTracks(tl, time));
+      return;
+    }
+    // 剪映式分割：只切开选中的片段（联动配对音频由 splitClip 内部同步切）
+    let next = tl;
+    for (const id of sel) {
+      next = splitClip(next, id, time);
+    }
+    setTimeline(next);
+  }, [setTimeline]);
+
+  const handleToolbarTrimIn = useCallback(() => {
+    const tl = timelineRef.current;
+    const sel = selectedClipIdsRef.current;
+    setTimeline(trimEdgeAtTime(tl, currentTimeRef.current, 'in', sel.size ? [...sel] : undefined));
+  }, [setTimeline]);
+
+  const handleToolbarTrimOut = useCallback(() => {
+    const tl = timelineRef.current;
+    const sel = selectedClipIdsRef.current;
+    setTimeline(trimEdgeAtTime(tl, currentTimeRef.current, 'out', sel.size ? [...sel] : undefined));
+  }, [setTimeline]);
+
+  // ---- 字幕轨（剪映式"智能字幕"：读取素材转录分段一键生成） ----
+  const [selectedSubId, setSelectedSubId] = useState<string | null>(null);
+  const [editingSubId, setEditingSubId] = useState<string | null>(null);
+  const [subNotice, setSubNotice] = useState<string | null>(null);
+  const subNoticeTimerRef = useRef<number | null>(null);
+  const flashSubNotice = useCallback((msg: string) => {
+    setSubNotice(msg);
+    if (subNoticeTimerRef.current) window.clearTimeout(subNoticeTimerRef.current);
+    subNoticeTimerRef.current = window.setTimeout(() => setSubNotice(null), 3500);
+  }, []);
+
+  const handleSmartSubs = useCallback(() => {
+    const tl = timelineRef.current;
+    const kindOf = (trackId: string) => tl.tracks.find((t) => t.id === trackId)?.kind;
+    const videoClips = tl.clips
+      .filter((c) => kindOf(c.trackId) === 'video')
+      .sort((a, b) => a.startTime - b.startTime);
+    if (videoClips.length === 0) { flashSubNotice('时间线上还没有视频片段'); return; }
+    // 目标片段 = 选中的视频片段 > 播放头所在片段 > 第一个视频片段
+    const selClip = [...selectedClipIdsRef.current]
+      .map((id) => videoClips.find((c) => c.id === id))
+      .find(Boolean);
+    const time = currentTimeRef.current;
+    const clipAtPlayhead = videoClips.find((c) => {
+      const d = (c as { duration?: number }).duration ?? 0;
+      return c.startTime <= time && time < c.startTime + Math.max(0.01, d);
+    });
+    const clip = selClip ?? clipAtPlayhead ?? videoClips[0];
+    const asset = assetsRef.current.find((a) => a.id === clip.assetId);
+    type TxnSeg = { start?: number; end?: number; text?: string };
+    const txn = (asset?.metadata as Record<string, unknown> | undefined)?.transcription as
+      | { segments?: TxnSeg[]; language?: string }
+      | undefined;
+    const segs = (txn?.segments ?? []).filter((s) => s && s.text && s.text.trim() && typeof s.start === 'number' && typeof s.end === 'number');
+    if (segs.length === 0) { flashSubNotice(`「${asset?.name ?? '该素材'}」还没有转录结果，请先在素材上完成转录`); return; }
+    // 源时间 → 时间线时间（考虑 trimStart 和 speed）
+    const speed = clip.speed || 1;
+    const clipDur = Math.max(0.01, ((clip as { duration?: number }).duration ?? 0) / speed);
+    const clipEnd = clip.startTime + clipDur;
+    const mapped = segs
+      .map((s) => ({
+        start: clip.startTime + (Math.max(0, (s.start as number) - clip.trimStart)) / speed,
+        end: clip.startTime + (Math.max(0, (s.end as number) - clip.trimStart)) / speed,
+        text: (s.text as string).trim(),
+      }))
+      .filter((s) => s.end > s.start)
+      .map((s) => ({ ...s, start: Math.max(clip.startTime, s.start), end: Math.min(clipEnd, s.end) }))
+      .filter((s) => s.end > s.start);
+    const { timeline: next, added } = importTranscriptionSubtitles(tl, mapped, 0, { clipId: clip.id, trackId: clip.trackId });
+    setTimeline(next);
+    flashSubNotice(`已为「${asset?.name}」生成 ${added} 条字幕`);
+  }, [setTimeline, flashSubNotice]);
+
+  const handleSubCopySrt = useCallback(async () => {
+    const tl = timelineRef.current;
+    const subs = tl.subtitles ?? [];
+    if (subs.length === 0) { flashSubNotice('还没有字幕'); return; }
+    const srt = subtitlesToSrt(tl);
+    try {
+      await navigator.clipboard.writeText(srt);
+      flashSubNotice(`已复制 ${subs.length} 条字幕（SRT 格式）`);
+    } catch {
+      flashSubNotice('复制到剪贴板失败');
+    }
+  }, [flashSubNotice]);
+
+  const handleSubClear = useCallback(() => {
+    const tl = timelineRef.current;
+    if (!tl.subtitles || tl.subtitles.length === 0) return;
+    setTimeline({ ...tl, subtitles: [] });
+    setSelectedSubId(null);
+  }, [setTimeline]);
+
+  // 字幕块拖拽（移动 + 右缘改时长）
+  const subDragRef = useRef<{
+    cueId: string;
+    mode: 'move' | 'resize';
+    startPx: number;
+    origStart: number;
+    origEnd: number;
+  } | null>(null);
+
+  const handleSubCuePointerDown = useCallback((e: React.PointerEvent, cueId: string, mode: 'move' | 'resize') => {
+    e.stopPropagation();
+    e.preventDefault();
+    setSelectedSubId(cueId);
+    const cue = (timelineRef.current.subtitles ?? []).find((c) => c.id === cueId);
+    if (!cue) return;
+    subDragRef.current = { cueId, mode, startPx: e.clientX, origStart: cue.startTime, origEnd: cue.endTime };
+    const onMove = (ev: PointerEvent) => {
+      const drag = subDragRef.current;
+      if (!drag) return;
+      const dtRaw = (ev.clientX - drag.startPx) / pxPerSecondRef.current;
+      const snap = (t: number) => (snapEnabledRef.current ? snapToHalfSecond(t) : Math.round(t * 100) / 100);
+      const tl = timelineRef.current;
+      if (drag.mode === 'move') {
+        const dur = drag.origEnd - drag.origStart;
+        const newStart = Math.max(0, snap(drag.origStart + dtRaw));
+        setTimeline(moveSubtitle(tl, drag.cueId, newStart, newStart + dur));
+      } else {
+        const newEnd = Math.max(drag.origStart + 0.2, snap(drag.origEnd + dtRaw));
+        setTimeline(moveSubtitle(tl, drag.cueId, drag.origStart, newEnd));
+      }
+    };
+    const onUp = () => {
+      subDragRef.current = null;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  }, [setTimeline]);
+
+  const handleSubLaneBlankPointerDown = useCallback((e: React.PointerEvent) => {
+    if (e.shiftKey || e.ctrlKey || e.metaKey) return;
+    setSelectedSubId(null);
+    const contentEl = e.currentTarget as HTMLElement;
+    const rect = contentEl.getBoundingClientRect();
+    const clickTime = Math.max(0, (e.clientX - rect.left - LABEL_WIDTH) / pxPerSecondRef.current);
+    _onSeek(snapEnabledRef.current ? snapToHalfSecond(clickTime) : clickTime);
+  }, [_onSeek]);
+
+  // 冻结：在播放头处抓取当前画面帧，生成静照插入原位置（剪映式定格）
+  const [freezeBusy, setFreezeBusy] = useState(false);
+  const handleToolbarFreeze = useCallback(async () => {
+    if (freezeBusy) return;
+    const tl = timelineRef.current;
+    const time = currentTimeRef.current;
+    // 找播放头处最上层可见视频片段
+    const candidates = tl.clips.filter((c) => {
+      const track = tl.tracks.find((t) => t.id === c.trackId);
+      return track?.kind === 'video' && track.visible !== false &&
+        c.startTime < time && c.startTime + clipEffectiveDuration(c) > time;
+    });
+    if (candidates.length === 0) return;
+    const clip = candidates[candidates.length - 1];
+    const asset = assets.find((a) => a.id === clip.assetId);
+    const url = asset ? toFileUrl(asset.fileRef || asset.url) : '';
+    if (!url || !asset?.url) return;
+    setFreezeBusy(true);
+    try {
+      const sourceTime = Math.max(0, clip.trimStart) + (time - clip.startTime) * clip.speed;
+      const video = document.createElement('video');
+      video.preload = 'auto';
+      video.muted = true;
+      video.src = url;
+      await new Promise<void>((resolve, reject) => {
+        video.onloadedmetadata = () => resolve();
+        video.onerror = () => reject(new Error('frame decode failed'));
+        setTimeout(() => reject(new Error('frame decode timeout')), 8000);
+      });
+      video.currentTime = Math.min(sourceTime, Math.max(0, video.duration - 0.05));
+      await new Promise<void>((resolve) => {
+        video.onseeked = () => resolve();
+        setTimeout(resolve, 3000);
+      });
+      const canvas = document.createElement('canvas');
+      canvas.width = video.videoWidth || 1280;
+      canvas.height = video.videoHeight || 720;
+      canvas.getContext('2d')?.drawImage(video, 0, 0, canvas.width, canvas.height);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
+      video.pause();
+      video.removeAttribute('src');
+      video.load();
+      const { outputPath } = await window.electronAPI.media.writeTempImage({ dataUrl });
+      const imgAssetId = generateId();
+      const imgClipId = generateId();
+      const freezeDur = 0.5;
+      dispatch({
+        type: 'ADD_ASSET',
+        asset: {
+          id: imgAssetId,
+          name: `冻结帧 ${formatTimecode(time)}`,
+          type: 'image',
+          url: toFileUrl(outputPath),
+          fileRef: outputPath,
+          duration: freezeDur,
+          createdAt: new Date().toISOString(),
+          status: 'online',
+        },
+      });
+      // 先在播放头把该片段切开（若跨线），再把切点及其后的同轨片段右移让位，最后插入静照
+      const rel = time - clip.startTime;
+      const eff = clipEffectiveDuration(clip);
+      const splitTl = rel > 0.01 && rel < eff - 0.01 ? splitClip(tl, clip.id, time) : tl;
+      const newClip: TimelineClip = {
+        id: imgClipId,
+        assetId: imgAssetId,
+        trackId: clip.trackId,
+        name: `冻结帧 ${formatTimecode(time)}`,
+        startTime: time,
+        duration: freezeDur,
+        trimStart: 0,
+        trimEnd: 0,
+        speed: 1,
+        opacity: 1,
+        volume: 1,
+        flipH: false,
+        flipV: false,
+        keyframes: [],
+      };
+      setTimeline({
+        ...splitTl,
+        clips: [
+          ...splitTl.clips.map((c) =>
+            c.trackId === clip.trackId && c.startTime >= time - 0.001
+              ? { ...c, startTime: c.startTime + freezeDur }
+              : c,
+          ),
+          newClip,
+        ],
+      });
+      onSelectClips(new Set([imgClipId]));
+    } catch (err) {
+      console.error('[freeze] failed:', err);
+    } finally {
+      setFreezeBusy(false);
+    }
+  }, [assets, dispatch, freezeBusy, onSelectClips, setTimeline]);
+
   const handleClearKeyframes = useCallback(() => {
     const ctxClipId = clipCtxMenu?.clipId;
-    if (!ctxClipId) return;
     const tl = timelineRef.current;
     setTimeline({
       ...tl,
@@ -1207,6 +1556,10 @@ export function TimelineEditor({
   }, [clipCtxMenu, selectedClipIds, timeline]);
 
   // Compute link/unlink state for context menu
+  // 规则（剪映式）：
+  // ①选中的视频旁边有"未链接"的选中音频 → 显示 链接音频；
+  // ②否则只要选中片段（含单独右键一个视频/一个音频）存在任何实际链接 → 显示 取消链接音频，
+  //   按链接真相（linkedClipIds 指向时间线上仍存在的片段）断开，不要求把音频也框进选择集。
   const linkUnlinkState = useMemo(() => {
     const allIds = new Set(selectedClipIds);
     if (clipCtxMenu) allIds.add(clipCtxMenu.clipId);
@@ -1224,16 +1577,27 @@ export function TimelineEditor({
       return track?.kind === 'audio';
     });
 
-    if (videoClips.length === 1 && audioClips.length >= 1) {
-      const video = videoClips[0];
-      const videoLinkedIds = new Set(video.linkedClipIds ?? []);
-      const unlinkable = audioClips.filter((a) => videoLinkedIds.has(a.id));
-      const linkable = audioClips.filter((a) => !videoLinkedIds.has(a.id));
-      // Show Link if any are unlinked, otherwise show Unlink
-      const showLink = linkable.length > 0;
-      return { canLink: showLink, canUnlink: !showLink && unlinkable.length > 0, videoId: video.id, linkableIds: linkable.map((a) => a.id), unlinkableIds: unlinkable.map((a) => a.id) };
-    }
-    return { canLink: false, canUnlink: false };
+    const clipExists = (id: string) => timeline.clips.some((c) => c.id === id);
+    const linkable = videoClips.length >= 1
+      ? audioClips.filter((a) => !videoClips.some((v) => (v.linkedClipIds ?? []).includes(a.id)))
+      : [];
+    const canLink = linkable.length > 0;
+
+    // 断开对象：选中片段中任何带有"有效链接"（linkedClipIds 指向仍存在的片段）的片段
+    const unlinkTargetIds = canLink
+      ? []
+      : allClips
+          .filter((c) => (c.linkedClipIds ?? []).some(clipExists))
+          .map((c) => c.id);
+
+    const canUnlink = !canLink && unlinkTargetIds.length > 0;
+    return {
+      canLink,
+      canUnlink,
+      videoId: videoClips[0]?.id,
+      linkableIds: canLink ? linkable.map((a) => a.id) : [],
+      unlinkableIds: canUnlink ? unlinkTargetIds : [],
+    };
   }, [clipCtxMenu, selectedClipIds, timeline]);
 
   const handleLinkAudio = useCallback(() => {
@@ -1247,11 +1611,12 @@ export function TimelineEditor({
   }, [linkUnlinkState, timeline, setTimeline]);
 
   const handleUnlinkAudio = useCallback(() => {
-    if (!linkUnlinkState.canUnlink || !linkUnlinkState.videoId) return;
+    if (!linkUnlinkState.canUnlink) return;
     setClipCtxMenu(null);
     let tl = timeline;
-    for (const audioId of linkUnlinkState.unlinkableIds!) {
-      tl = unlinkClips(tl, linkUnlinkState.videoId, audioId);
+    // 整条链接关系彻底断开（unlinkAllFromClip 双向清理），修复"点了还在链接"
+    for (const clipId of linkUnlinkState.unlinkableIds!) {
+      tl = unlinkAllFromClip(tl, clipId);
     }
     setTimeline(tl);
   }, [linkUnlinkState, timeline, setTimeline]);
@@ -1553,6 +1918,17 @@ export function TimelineEditor({
     [setTimeline],
   );
 
+  const handleToggleVisible = useCallback(
+    (trackId: string) => {
+      const tl = timelineRef.current;
+      setTimeline({
+        ...tl,
+        tracks: tl.tracks.map((t) => (t.id === trackId ? { ...t, visible: t.visible === false } : t)),
+      });
+    },
+    [setTimeline],
+  );
+
   const handleToggleSolo = useCallback(
     (trackId: string) => {
       const tl = timelineRef.current;
@@ -1666,7 +2042,14 @@ export function TimelineEditor({
       }
 
       const additive = e.shiftKey || e.metaKey;
-      if (!additive) onSelectClips(new Set());
+      if (!additive) {
+        onSelectClips(new Set());
+        // 剪映式：点击轨道空白处 → 播放头（光标）跳到点击的时间位置
+        const surfaceEl0 = trackSurfaceRef.current ?? tracksEl;
+        const rect0 = surfaceEl0.getBoundingClientRect();
+        const clickTime = Math.max(0, (e.clientX - rect0.left - LABEL_WIDTH) / pxPerSecondRef.current);
+        _onSeek(snapEnabled ? snapToHalfSecond(clickTime) : clickTime);
+      }
       marqueeAdditiveRef.current = additive;
 
       const surfaceEl = trackSurfaceRef.current ?? tracksEl;
@@ -1679,7 +2062,7 @@ export function TimelineEditor({
       setMarquee(m);
       (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     },
-    [onSelectClips, activeTool],
+    [onSelectClips, _onSeek, activeTool, snapEnabled],
   );
 
   const handleTrackAreaPointerMove = useCallback(
@@ -1917,6 +2300,7 @@ export function TimelineEditor({
   // Synchronized horizontal scroll across ruler + video + audio sections
   const videoScrollRef = useRef<HTMLDivElement>(null);
   const audioScrollRef = useRef<HTMLDivElement>(null);
+  const subScrollRef = useRef<HTMLDivElement>(null);
   const isSyncingScroll = useRef(false);
   const initializedVideoScrollKeyRef = useRef<string | null>(null);
 
@@ -1924,7 +2308,7 @@ export function TimelineEditor({
     if (isSyncingScroll.current) return;
     isSyncingScroll.current = true;
     const left = source.scrollLeft;
-    const targets = [scrollRef.current, videoScrollRef.current, audioScrollRef.current];
+    const targets = [scrollRef.current, videoScrollRef.current, audioScrollRef.current, subScrollRef.current];
     for (const t of targets) {
       if (t && t !== source) t.scrollLeft = left;
     }
@@ -1952,7 +2336,7 @@ export function TimelineEditor({
 
   useLayoutEffect(() => {
     const left = Math.max(0, initialScrollLeft);
-    const targets = [scrollRef.current, videoScrollRef.current, audioScrollRef.current];
+    const targets = [scrollRef.current, videoScrollRef.current, audioScrollRef.current, subScrollRef.current];
     for (const t of targets) {
       if (t) t.scrollLeft = left;
     }
@@ -1968,7 +2352,7 @@ export function TimelineEditor({
   const zoomRafRef = useRef<number | null>(null);
   useEffect(() => {
     const ruler = scrollRef.current;
-    const trackContainers = [videoScrollRef.current, audioScrollRef.current];
+    const trackContainers = [videoScrollRef.current, audioScrollRef.current, subScrollRef.current];
     const allContainers = [ruler, ...trackContainers];
     const flushZoom = () => {
       zoomRafRef.current = null;
@@ -2101,11 +2485,9 @@ export function TimelineEditor({
         return;
       }
       if (mod && key === 'd') {
-        // 播放头处分割所有轨道（PR Ctrl+Shift+D 简化为 Ctrl+D）
+        // 剪映式分割：只切选中片段；未选中时切所有跨线片段
         e.preventDefault();
-        const tl = timelineRef.current;
-        const time = currentTimeRef.current;
-        setTimeline(splitAllTracks(tl, time));
+        handleToolbarSplit();
         return;
       }
       if (key === 's' && !mod) {
@@ -2115,7 +2497,7 @@ export function TimelineEditor({
     }
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onSnapToggle, handleClipCopy, handleClipCut, handleClipPaste, handleDuplicateAtPlayhead, setTimeline]);
+  }, [onSnapToggle, handleClipCopy, handleClipCut, handleClipPaste, handleDuplicateAtPlayhead, handleToolbarSplit, setTimeline]);
 
   // Cmd+L to toggle link/unlink audio
   useEffect(() => {
@@ -2342,23 +2724,39 @@ export function TimelineEditor({
   }, [dispatch, fillGapPreview, findFillGapAtTime, onSelectClips, onToolChange, setTimeline]);
 
   // VA separator drag — controls how vertical space is split between video and audio sections
-  const vaSplitRef = useRef(vaSplit);
-  vaSplitRef.current = vaSplit;
-
   const handleSeparatorMouseDown = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    const container = editorRef.current;
-    if (!container) return;
-    const containerHeight = container.clientHeight - 32; // subtract ruler height
-    let startY = e.clientY;
+    const surface = trackSurfaceRef.current;
+    if (!surface) return;
+    // 拖动期间走命令式：只改两个 section 的 style.flex（rAF 节流），
+    // 不碰 React state —— setVaSplit 每事件重渲染整个 TimelineEditor +
+    // 反复 getBoundingClientRect 布局抖动，快速拖时整屏轨道区跟着颤。
+    const sections = Array.from(
+      surface.querySelectorAll<HTMLElement>('.timeline-editor__va-section'),
+    );
+    const videoSection = sections.find((s) => s.classList.contains('timeline-editor__va-section--video'));
+    const audioSection = sections.find((s) => s !== videoSection);
+    if (!videoSection || !audioSection) return;
+    const rect = surface.getBoundingClientRect();
+    const avail = Math.max(1, rect.height - 4); // 分隔条 4px
+    let raf = 0;
+    let latest = vaSplitRef.current;
+
+    const apply = () => {
+      raf = 0;
+      videoSection.style.flex = `${latest} 1 0%`;
+      audioSection.style.flex = `${1 - latest} 1 0%`;
+      // 视频区空间不够时优先露出最下面的轨道（V1 主轨贴着分隔条）
+      const vs = videoScrollRef.current;
+      if (vs) vs.scrollTop = vs.scrollHeight - vs.clientHeight;
+    };
 
     const handleMouseMove = (ev: MouseEvent) => {
-      const delta = ev.clientY - startY;
-      startY = ev.clientY;
-      const splitDelta = delta / containerHeight;
-      const next = Math.max(0.15, Math.min(0.85, vaSplitRef.current + splitDelta));
-      setVaSplit(next);
+      const y = ev.clientY - rect.top;
+      latest = Math.max(0.15, Math.min(0.85, y / avail));
+      vaSplitRef.current = latest;
+      if (!raf) raf = requestAnimationFrame(apply);
     };
 
     const handleMouseUp = () => {
@@ -2366,6 +2764,8 @@ export function TimelineEditor({
       document.removeEventListener('mouseup', handleMouseUp);
       document.body.style.cursor = '';
       document.body.style.userSelect = '';
+      if (raf) cancelAnimationFrame(raf);
+      setVaSplit(latest); // 松手才提交 React state（持久化布局）
     };
 
     document.body.style.cursor = 'row-resize';
@@ -2885,6 +3285,8 @@ export function TimelineEditor({
   const videoTracks = useMemo(() => timeline.tracks.filter((t) => t.kind === 'video'), [timeline.tracks]);
   const audioTracks = useMemo(() => timeline.tracks.filter((t) => t.kind === 'audio'), [timeline.tracks]);
   const hasBothKinds = videoTracks.length > 0 && audioTracks.length > 0;
+  // 剪映式：视觉最底部的视频轨（数组最后一个 = V1）是主轨
+  const mainTrackId = videoTracks.length > 0 ? videoTracks[videoTracks.length - 1].id : null;
 
   const renderTrack = (track: typeof timeline.tracks[0]) => {
     const trackTransitions = (timeline.transitions ?? []).filter((t) => {
@@ -2913,6 +3315,8 @@ export function TimelineEditor({
         onToggleLock={handleToggleLock}
         onToggleMute={handleToggleMute}
         onToggleSolo={handleToggleSolo}
+        onToggleVisible={handleToggleVisible}
+        isMainTrack={track.id === mainTrackId}
         onSetTrackColor={handleSetTrackColor}
         onDeleteEmptyTracks={handleDeleteEmptyTracks}
         onMoveSnap={handleMoveSnap}
@@ -2928,6 +3332,7 @@ export function TimelineEditor({
         allClips={timeline.clips}
         onRemoveTransition={handleRemoveTransition}
         onUpdateClip={handleUpdateClipProps}
+        onSetFade={handleSetFade}
         onAddKeyframe={handleAddKeyframe}
         onMoveKeyframe={handleMoveKeyframe}
         onRemoveKeyframe={handleRemoveKeyframe}
@@ -3236,6 +3641,22 @@ export function TimelineEditor({
 
   return (
     <div className="timeline-editor" ref={editorRef}>
+      {/* 剪映式工具栏 — 时间线正上方横排动作按钮 */}
+      <TimelineToolbar
+        activeTool={activeTool}
+        onToolChange={(t) => onToolChange?.(t)}
+        onUndo={() => dispatch({ type: 'UNDO' })}
+        onRedo={() => dispatch({ type: 'REDO' })}
+        onSplit={handleToolbarSplit}
+        onTrimIn={handleToolbarTrimIn}
+        onTrimOut={handleToolbarTrimOut}
+        onDelete={handleClipDelete}
+        onCopy={handleClipCopy}
+        onPaste={handleClipPaste}
+        onFreeze={handleToolbarFreeze}
+        onSmartSubs={handleSmartSubs}
+      />
+      {freezeBusy && <div className="timeline-editor__freeze-busy">正在生成冻结帧…</div>}
       {/* Ruler row — sticky, shared across both sections */}
       <div className="timeline-editor__ruler-wrapper">
         <div className="timeline-editor__scroll timeline-editor__scroll--ruler" ref={scrollRef} onScroll={handleRulerScroll}>
@@ -3255,7 +3676,7 @@ export function TimelineEditor({
                   className={`timeline-editor__ruler-tick timeline-editor__ruler-tick--${level}`}
                   style={{ left: time * pxPerSecond }}
                 >
-                  {level === 'major' && <span className="timeline-editor__ruler-label">{formatTimecode(time)}</span>}
+                  {level === 'major' && <span className="timeline-editor__ruler-label">{formatRulerTime(time)}</span>}
                 </div>
               ))}
               {/* Timeline markers */}
@@ -3292,7 +3713,7 @@ export function TimelineEditor({
         {/* Track sections — split into video and audio with draggable separator */}
         {hasBothKinds ? (
           <>
-            <div className="timeline-editor__va-section timeline-editor__va-section--video" style={{ flex: `${vaSplit} 1 0%` }}>
+            <div className="timeline-editor__va-section timeline-editor__va-section--video" style={{ flex: `${vaSplitRef.current} 1 0%` }}>
               <div className="timeline-editor__scroll timeline-editor__scroll--tracks" ref={videoScrollRef} onScroll={handleVideoScroll}>
                 <div
                   ref={tracksRef}
@@ -3311,9 +3732,9 @@ export function TimelineEditor({
             <div
               className="edit-tab__va-separator edit-tab__va-separator--draggable"
               onMouseDown={handleSeparatorMouseDown}
-              onDoubleClick={() => setVaSplit(0.5)}
+              onDoubleClick={() => { vaSplitRef.current = 0.5; setVaSplit(0.5); }}
             />
-            <div className="timeline-editor__va-section" style={{ flex: `${1 - vaSplit} 1 0%` }}>
+            <div className="timeline-editor__va-section" style={{ flex: `${1 - vaSplitRef.current} 1 0%` }}>
               <div className="timeline-editor__scroll timeline-editor__scroll--tracks" ref={audioScrollRef} onScroll={handleAudioScroll}>
                 <div
                   className={trackAreaClass}
@@ -3352,6 +3773,97 @@ export function TimelineEditor({
         )}
         {renderMarquee()}
       </div>
+
+      {/* ---- 字幕轨（固定在最底部，与主滚动同步） ---- */}
+      <div className="timeline-editor__subtitle-lane">
+        <div
+          className="timeline-editor__scroll timeline-editor__scroll--subtitles"
+          ref={subScrollRef}
+          onScroll={() => { if (subScrollRef.current) syncScroll(subScrollRef.current); }}
+        >
+          <div
+            className="timeline-editor__subtitle-content"
+            style={{ minWidth: totalWidth + LABEL_WIDTH }}
+            onPointerDown={handleSubLaneBlankPointerDown}
+          >
+            <div className="timeline-editor__subtitle-label">
+              <span className="timeline-editor__subtitle-label-text">字幕</span>
+              <span className="timeline-editor__subtitle-actions">
+                <button
+                  type="button"
+                  className="timeline-editor__subtitle-btn"
+                  title="智能字幕：用选中/播放头片段的转录结果生成字幕"
+                  onClick={(e) => { e.stopPropagation(); handleSmartSubs(); }}
+                >
+                  智能
+                </button>
+                <button
+                  type="button"
+                  className="timeline-editor__subtitle-btn"
+                  title="复制全部字幕（SRT 格式）"
+                  onClick={(e) => { e.stopPropagation(); void handleSubCopySrt(); }}
+                >
+                  复制
+                </button>
+                {(timeline.subtitles?.length ?? 0) > 0 && (
+                  <button
+                    type="button"
+                    className="timeline-editor__subtitle-btn"
+                    title="清空所有字幕"
+                    onClick={(e) => { e.stopPropagation(); handleSubClear(); }}
+                  >
+                    清空
+                  </button>
+                )}
+              </span>
+            </div>
+            {(timeline.subtitles ?? []).map((cue) => {
+              const left = cue.startTime * pxPerSecond + LABEL_WIDTH;
+              const width = Math.max(24, (cue.endTime - cue.startTime) * pxPerSecond);
+              const selected = selectedSubId === cue.id;
+              return (
+                <div
+                  key={cue.id}
+                  className={`timeline-editor__subtitle-cue${selected ? ' timeline-editor__subtitle-cue--selected' : ''}`}
+                  style={{ left, width }}
+                  onPointerDown={(e) => handleSubCuePointerDown(e, cue.id, 'move')}
+                  onDoubleClick={(e) => { e.stopPropagation(); setEditingSubId(cue.id); }}
+                >
+                  {editingSubId === cue.id ? (
+                    <input
+                      className="timeline-editor__subtitle-input"
+                      autoFocus
+                      defaultValue={cue.text}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onBlur={(e) => {
+                        const v = e.target.value.trim();
+                        setTimeline(v ? updateSubtitleText(timelineRef.current, cue.id, v) : deleteSubtitle(timelineRef.current, cue.id));
+                        setEditingSubId(null);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                        if (e.key === 'Escape') setEditingSubId(null);
+                      }}
+                    />
+                  ) : (
+                    <span className="timeline-editor__subtitle-text" title={cue.text}>{cue.text}</span>
+                  )}
+                  <div
+                    className="timeline-editor__subtitle-resize"
+                    onPointerDown={(e) => handleSubCuePointerDown(e, cue.id, 'resize')}
+                  />
+                </div>
+              );
+            })}
+            {(timeline.subtitles?.length ?? 0) === 0 && (
+              <div className="timeline-editor__subtitle-empty">选中片段后点「智能字幕」一键生成</div>
+            )}
+            {/* 播放头（与主轨对齐） */}
+            <div className="timeline-editor__playhead timeline-editor__playhead--subtitle" style={{ left: playheadLeft - rulerScrollLeft }} />
+          </div>
+        </div>
+      </div>
+      {subNotice && <div className="timeline-editor__sub-notice">{subNotice}</div>}
 
       {musicPopup && (
         <MusicGenerationPopup

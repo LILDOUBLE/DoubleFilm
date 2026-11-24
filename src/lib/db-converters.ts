@@ -155,6 +155,8 @@ export function clipFromRow(
     speed: num(row['speed'], 1),
     opacity: num(row['opacity'], 1),
     volume: num(row['volume'], 1),
+    fadeIn: num(row['fade_in'], 0) || undefined,
+    fadeOut: num(row['fade_out'], 0) || undefined,
     flipH: bool(row['flip_h']),
     flipV: bool(row['flip_v']),
     keyframes,
@@ -224,6 +226,23 @@ export function timelineFromRows(
     }
   } catch { /* ignore malformed markers */ }
 
+  let subtitles: Timeline['subtitles'] = [];
+  try {
+    const rawSubs = typeof tlRow['subtitles'] === 'string' ? JSON.parse(tlRow['subtitles'] as string) : tlRow['subtitles'];
+    if (Array.isArray(rawSubs)) {
+      subtitles = rawSubs
+        .filter((s: Record<string, unknown>) => s && typeof s['text'] === 'string' && typeof s['startTime'] === 'number')
+        .map((s: Record<string, unknown>) => ({
+          id: str(s['id']) || `sub-${Math.random().toString(36).slice(2, 10)}`,
+          text: str(s['text']),
+          startTime: num(s['startTime']),
+          endTime: num(s['endTime']),
+          clipId: typeof s['clipId'] === 'string' ? (s['clipId'] as string) : undefined,
+          trackId: typeof s['trackId'] === 'string' ? (s['trackId'] as string) : undefined,
+        }));
+    }
+  } catch { /* ignore malformed subtitles */ }
+
   return {
     id: str(tlRow['id']),
     name: str(tlRow['name']),
@@ -232,6 +251,7 @@ export function timelineFromRows(
     clips,
     transitions,
     markers,
+    subtitles,
   };
 }
 
@@ -359,6 +379,8 @@ export function clipToRow(clip: Clip, timelineId: string): Record<string, unknow
     flip_h: clip.flipH ? 1 : 0,
     flip_v: clip.flipV ? 1 : 0,
     linked_clip_id: clip.linkedClipIds?.length ? JSON.stringify(clip.linkedClipIds) : null,
+    fade_in: clip.fadeIn ?? 0,
+    fade_out: clip.fadeOut ?? 0,
   };
 }
 

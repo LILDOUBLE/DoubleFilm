@@ -17,6 +17,15 @@ function formatTimecode(seconds: number): string {
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}:${String(f).padStart(2, '0')}`;
 }
 
+/** 剪映式标尺刻度：mm:ss（超过 1 小时才带小时位） */
+function formatRulerTime(seconds: number): string {
+  const h = Math.floor(seconds / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  const s = Math.floor(seconds % 60);
+  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
 export function TimeRuler({
   pxPerSecond,
   duration,
@@ -91,4 +100,4 @@ export function TimeRuler({
   );
 }
 
-export { formatTimecode };
+export { formatTimecode, formatRulerTime };

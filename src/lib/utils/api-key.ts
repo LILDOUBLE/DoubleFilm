@@ -13,7 +13,7 @@ function getSettingsValue(key: string): unknown {
 export type DefaultTranscriptionEngine = 'faster-whisper-local' | 'whisperx-local' | 'whisper-cloud';
 export type VisionModel = string;
 
-const DEFAULT_TRANSCRIPTION_ENGINE: DefaultTranscriptionEngine = 'whisperx-local';
+const DEFAULT_TRANSCRIPTION_ENGINE: DefaultTranscriptionEngine = 'faster-whisper-local';
 const DEFAULT_BACKGROUND_VISION_MODEL = 'google/gemini-2.5-flash';
 const DEFAULT_CUT_VISION_MODEL = 'google/gemini-2.5-flash';
 const DEFAULT_MAX_CONCURRENT_VISION_JOBS = 2;

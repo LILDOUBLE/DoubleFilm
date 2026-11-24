@@ -129,6 +129,128 @@ export function addClipToTrack(
   return withDuration({ ...tl, clips: [...tl.clips, clip, audioClip] });
 }
 
+/**
+ * 剪映式落轨：把素材放到目标轨道；若与同轨已有片段重叠，先找其他
+ * 无冲突的同类型已有轨道（自下而上），全都冲突才新建轨道避让。
+ * 返回最终时间线与片段实际所在轨道 id。
+ */
+export function addClipToTrackAutoStack(
+  timeline: Timeline,
+  trackId: string,
+  asset: Asset,
+  startTime: number,
+): { timeline: Timeline; trackId: string } {
+  const placed = addClipToTrack(timeline, trackId, asset, Math.max(0, startTime));
+  const before = new Set(timeline.clips.map((c) => c.id));
+  const newIds = placed.clips.filter((c) => !before.has(c.id)).map((c) => c.id);
+  // newIds[0] = 视频/主片段（addClipToTrack 先 append 它），联动音频自动跟随
+  const resolved = stackClipsAboveConflicts(placed, newIds, newIds[0]);
+  const finalTrackId = resolved.clips.find((c) => c.id === newIds[0])?.trackId ?? trackId;
+  return { timeline: resolved, trackId: finalTrackId };
+}
+
+/**
+ * 剪映式落位（拖入素材与移动已有片段共用）：对 movingClipIds 中每个片段：
+ * ①若与所在轨道的非移动片段重叠 → 优先改放到其他无冲突的同类型轨道
+ *   （自下而上），全都重叠才在当前轨上方逐层新建轨道避让；
+ * ②锚点（anchorClipId）以当前落轨为第一候选；锚点的联动搭档（如配对音频）
+ *   自下而上重新选轨——这样视频拖回 V1 时，音频也会跟着回到 A1（只要不冲突）。
+ */
+export function stackClipsAboveConflicts(
+  timeline: Timeline,
+  movingClipIds: string[],
+  anchorClipId?: string,
+  preferredTracks?: Map<string, string>,
+): Timeline {
+  const EPS = 0.001;
+  const moving = new Set(movingClipIds);
+  let tl = timeline;
+
+  const anchor = anchorClipId && moving.has(anchorClipId) ? anchorClipId : movingClipIds[0];
+  const anchorClip = tl.clips.find((c) => c.id === anchor);
+  const partners = new Set(
+    anchorClip?.linkedClipIds?.filter((lid) => moving.has(lid)) ?? [],
+  );
+
+  // 已落位（处理完）的移动片段视为障碍：多片段成组拖动时，
+  // 后面的片段不能再和前面已安排的片段挤在同轨重叠；
+  // 尚未处理的移动片段不算障碍（它们最终会离开原位）。
+  const settled = new Set<string>();
+  const conflictOn = (trackId: string, start: number, end: number): boolean =>
+    tl.clips.some((c) => {
+      if (c.trackId !== trackId) return false;
+      if (moving.has(c.id) && !settled.has(c.id)) return false;
+      const cEnd = c.startTime + (clipEffectiveDuration(c) || 0);
+      return c.startTime < end - EPS && cEnd > start + EPS;
+    });
+
+  // 锚点先处理，搭档后处理（搭档的选轨要看锚点最终位置）
+  const order = anchor ? [anchor, ...movingClipIds.filter((i) => i !== anchor)] : movingClipIds;
+
+  for (const id of order) {
+    const clip = tl.clips.find((c) => c.id === id);
+    if (!clip) continue;
+    const track = tl.tracks.find((t) => t.id === clip.trackId);
+    if (!track) continue;
+    const start = clip.startTime;
+    const end = start + (clipEffectiveDuration(clip) || 0);
+    const sameKindIds = tl.tracks.filter((t) => t.kind === track.kind).map((t) => t.id);
+
+    // 候选顺序：撤销避让=避让前原轨优先；锚点=当前落轨优先→其余自下而上；
+    // 联动搭档=自下而上（跟着回位）；其他移动片段=当前轨优先→其余
+    const preferred = preferredTracks?.get(id);
+    const candidates = preferred
+      ? [preferred, ...sameKindIds.filter((tid) => tid !== preferred)]
+      : partners.has(id)
+        ? sameKindIds
+        : [clip.trackId, ...sameKindIds.filter((tid) => tid !== clip.trackId)];
+
+    let picked = candidates.find((tid) => !conflictOn(tid, start, end));
+    if (!picked) {
+      // 已有轨道全被占：从当前轨向上逐层新建，直到放得下
+      let currentId = clip.trackId;
+      for (let guard = 0; guard < 32; guard++) {
+        const above = addTrackAbove(tl, currentId, track.kind);
+        tl = above.timeline;
+        currentId = above.trackId;
+        if (!conflictOn(currentId, start, end)) break;
+      }
+      picked = currentId;
+    }
+    if (picked !== clip.trackId) {
+      // 避让内核自己逐个安置移动组（含联动搭档），不需要 moveClip 的跟轨副作用
+      tl = moveClip(tl, id, picked, clip.startTime, false);
+    }
+    settled.add(id);
+  }
+
+  // 落定后清理：片段挪走后遗留的空轨道自动删除（每类至少保留一条主轨）
+  return pruneEmptyTracks(tl);
+}
+
+/**
+ * 删除没有任何片段的轨道；视频/音频各自保留最后一条作为主轨
+ * （与 removeTrack 的保底规则一致），锁定轨道不删。
+ */
+export function pruneEmptyTracks(timeline: Timeline): Timeline {
+  let tl = timeline;
+  for (const kind of ['video', 'audio'] as TrackKind[]) {
+    let guard = 0;
+    while (guard++ < 64) {
+      const candidates = tl.tracks.filter(
+        (t) =>
+          t.kind === kind &&
+          !t.locked &&
+          tl.tracks.filter((x) => x.kind === kind).length > 1 &&
+          !tl.clips.some((c) => c.trackId === t.id),
+      );
+      if (candidates.length === 0) break;
+      tl = removeTrack(tl, candidates[candidates.length - 1].id);
+    }
+  }
+  return tl;
+}
+
 export function removeClip(timeline: Timeline, clipId: string): Timeline {
   const clip = timeline.clips.find((c) => c.id === clipId);
   const linkedIds = new Set(getLinkedIds(clip));
@@ -151,10 +273,21 @@ export function moveClip(
   clipId: string,
   newTrackId: string,
   newStartTime: number,
+  followLinkedTrackShift = true,
 ): Timeline {
   const clip = timeline.clips.find((c) => c.id === clipId);
   const timeDelta = clip ? newStartTime - clip.startTime : 0;
   const linkedIds = new Set(getLinkedIds(clip));
+
+  // 剪映式联动换轨：拖视频上下换轨时，联动音频跟随相同的轨道位移（不只是时间位移）
+  const fromTrack = clip ? timeline.tracks.find((t) => t.id === clip.trackId) : undefined;
+  const toTrack = timeline.tracks.find((t) => t.id === newTrackId);
+  let rankDelta = 0;
+  if (clip && fromTrack && toTrack && fromTrack.id !== toTrack.id && fromTrack.kind === toTrack.kind) {
+    const group = timeline.tracks.filter((t) => t.kind === fromTrack.kind);
+    rankDelta =
+      group.findIndex((t) => t.id === toTrack.id) - group.findIndex((t) => t.id === fromTrack.id);
+  }
 
   return withDuration({
     ...timeline,
@@ -162,10 +295,24 @@ export function moveClip(
       if (c.id === clipId) {
         return { ...c, trackId: newTrackId, startTime: Math.max(0, newStartTime) };
       }
-      // Linked clips only move horizontally (time delta) — they stay on their own track
+      // Linked clips follow the move: time delta + rank-matched track shift
       if (linkedIds.has(c.id)) {
+        let trackId = c.trackId;
+        if (followLinkedTrackShift && rankDelta !== 0 && fromTrack) {
+          const counterpartKind = fromTrack.kind === 'video' ? 'audio' : 'video';
+          const group = timeline.tracks.filter((t) => t.kind === counterpartKind);
+          const idx = group.findIndex((t) => t.id === c.trackId);
+          if (idx >= 0) {
+            // 视频组数组 index+1 = 视觉上移（V1 在数组首位=屏幕最下）；
+            // 音频组数组 index+1 = 视觉下移（A1 在数组首位=屏幕最上，紧贴视频区）。
+            // 视频向上离开主轨时，音频应向下远离视频区 —— 用同号位移即得视觉同向。
+            const next = group[Math.max(0, Math.min(group.length - 1, idx + rankDelta))];
+            if (next) trackId = next.id;
+          }
+        }
         return {
           ...c,
+          trackId,
           startTime: Math.max(0, c.startTime + timeDelta),
         };
       }
@@ -437,6 +584,87 @@ export function addTrackAbove(
   return { timeline: { ...timeline, tracks: nextTracks }, trackId: track.id };
 }
 
+/* ------------------------------------------------------------------
+   JianYing-style edge trims (剪映「入点删除」「出点删除」)
+   ------------------------------------------------------------------ */
+
+/**
+ * 剪映式边缘删除：
+ * side='in'  → 删掉片段从自身起点到 time 的左侧部分，剩余及后方片段整体左移闭合空隙；
+ * side='out' → 删掉 time 到片段末尾的右侧部分，同轨右侧片段左移闭合空隙。
+ * clipIds 为空时对 time 处所有跨线片段生效；联动配对片段在各自轨道同步删。
+ */
+export function trimEdgeAtTime(
+  timeline: Timeline,
+  time: number,
+  side: 'in' | 'out',
+  clipIds?: string[],
+): Timeline {
+  const EPS = 1e-6;
+  const effEnd = (c: Clip) => c.startTime + clipEffectiveDuration(c);
+  const want = clipIds && clipIds.length > 0 ? new Set(clipIds) : null;
+
+  let tl = timeline;
+  // 目标：跨线的片段（限定选择时只取选中的）
+  const seed = new Set(
+    tl.clips.filter((c) => c.startTime < time - EPS && effEnd(c) > time + EPS && (!want || want.has(c.id))).map((c) => c.id),
+  );
+  if (seed.size === 0) return tl;
+  // 扩展到联动搭档（搭档也跨线才动它）
+  for (const c of [...tl.clips]) {
+    if (!seed.has(c.id)) continue;
+    for (const lid of getLinkedIds(c)) {
+      const p = tl.clips.find((x) => x.id === lid);
+      if (p && p.startTime < time - EPS && effEnd(p) > time + EPS) seed.add(lid);
+    }
+  }
+
+  const targets = tl.clips.filter((c) => seed.has(c.id));
+  // 每轨只处理最左一个目标，避免 gap 叠加
+  const perTrack = new Map<string, Clip>();
+  for (const c of targets) {
+    const cur = perTrack.get(c.trackId);
+    if (!cur || c.startTime < cur.startTime) perTrack.set(c.trackId, c);
+  }
+
+  for (const t of perTrack.values()) {
+    const oldEnd = effEnd(t);
+    if (side === 'in') {
+      const gap = time - t.startTime;
+      if (gap <= EPS) continue;
+      tl = {
+        ...tl,
+        clips: tl.clips.map((x) => {
+          if (x.id === t.id) {
+            return { ...x, startTime: Math.max(0, x.startTime - gap), trimStart: x.trimStart + gap * x.speed };
+          }
+          if (x.trackId === t.trackId && x.startTime > t.startTime + EPS) {
+            return { ...x, startTime: Math.max(0, x.startTime - gap) };
+          }
+          return x;
+        }),
+      };
+    } else {
+      const gap = oldEnd - time;
+      if (gap <= EPS) continue;
+      tl = {
+        ...tl,
+        clips: tl.clips.map((x) => {
+          if (x.id === t.id) {
+            return { ...x, trimEnd: x.trimEnd + gap * x.speed };
+          }
+          if (x.trackId === t.trackId && x.startTime >= oldEnd - EPS) {
+            return { ...x, startTime: Math.max(0, x.startTime - gap) };
+          }
+          return x;
+        }),
+      };
+    }
+  }
+
+  return withDuration(tl);
+}
+
 export function removeTrack(timeline: Timeline, trackId: string): Timeline {
   const track = timeline.tracks.find((t) => t.id === trackId);
   if (!track) return timeline;
@@ -696,6 +924,36 @@ export function interpolateProperty(
     }
   }
   return kfs[kfs.length - 1].value;
+}
+
+/**
+ * 剪映式淡入淡出包络：按片段可见窗口的相对时间返回 0–1 的乘数。
+ * fadeIn 作用于 [0, fadeIn]，fadeOut 作用于 [dur - fadeOut, dur]；
+ * 两者取最小值以兼容极短片段。无淡化时返回 1。
+ */
+export function fadeEnvelope(clip: Clip, clipTime: number): number {
+  const fadeIn = Math.max(0, clip.fadeIn ?? 0);
+  const fadeOut = Math.max(0, clip.fadeOut ?? 0);
+  if (fadeIn <= 0 && fadeOut <= 0) return 1;
+  const dur = Math.max(0.001, (clip.duration - clip.trimStart - clip.trimEnd) / (clip.speed || 1));
+  let env = 1;
+  if (fadeIn > 0) env = Math.min(env, Math.max(0, Math.min(1, clipTime / fadeIn)));
+  if (fadeOut > 0) env = Math.min(env, Math.max(0, Math.min(1, (dur - clipTime) / fadeOut)));
+  return env;
+}
+
+/** 更新片段淡入/淡出时长（clamp 到 [0, 可见时长]） */
+export function setClipFade(timeline: Timeline, clipId: string, side: 'in' | 'out', seconds: number): Timeline {
+  return {
+    ...timeline,
+    clips: timeline.clips.map((c) => {
+      if (c.id !== clipId) return c;
+      const dur = Math.max(0, clipEffectiveDuration(c));
+      const v = Math.max(0, Math.min(dur, seconds));
+      if (side === 'in') return { ...c, fadeIn: v };
+      return { ...c, fadeOut: v };
+    }),
+  };
 }
 
 export function addKeyframe(timeline: Timeline, clipId: string, keyframe: Keyframe): Timeline {

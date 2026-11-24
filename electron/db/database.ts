@@ -75,6 +75,17 @@ export class ProjectDatabase {
   initSchema(): void {
     this.db.exec(SCHEMA_SQL);
     this.db.exec(INDEXES_SQL);
+    // Lightweight column migrations for DBs created before a column existed.
+    // SQLite throws if the column is already there — safe to ignore.
+    for (const ddl of [
+      `ALTER TABLE timelines ADD COLUMN subtitles TEXT NOT NULL DEFAULT '[]'`,
+      `ALTER TABLE clips ADD COLUMN fade_in REAL NOT NULL DEFAULT 0`,
+      `ALTER TABLE clips ADD COLUMN fade_out REAL NOT NULL DEFAULT 0`,
+    ]) {
+      try {
+        this.db.exec(ddl);
+      } catch { /* column already exists */ }
+    }
   }
 
   /**
