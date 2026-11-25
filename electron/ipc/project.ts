@@ -2,13 +2,9 @@ import { ipcMain } from 'electron';
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
 import crypto from 'node:crypto';
 import Database from 'better-sqlite3';
-
-function projectsRoot(): string {
-  return path.join(os.homedir(), 'Documents', 'CINEGEN');
-}
+import { projectsRoot } from '../db/database.js';
 
 function indexPath(): string {
   return path.join(projectsRoot(), 'projects.json');

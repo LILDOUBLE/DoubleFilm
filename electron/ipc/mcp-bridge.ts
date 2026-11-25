@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { randomUUID, randomBytes } from 'node:crypto';
 import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { homedir } from 'node:os';
+import { projectsRoot } from '../db/database.js';
 
 /**
  * The loopback bridge an MCP client uses to drive the running app.
@@ -18,8 +18,9 @@ import { homedir } from 'node:os';
  */
 
 const INVOKE_TIMEOUT_MS = 120_000;
-const DISCOVERY_DIR = join(homedir(), 'Documents', 'CINEGEN');
-const DISCOVERY_FILE = join(DISCOVERY_DIR, 'mcp-bridge.json');
+function discoveryFile(): string {
+  return join(projectsRoot(), 'mcp-bridge.json');
+}
 
 interface Pending {
   resolve: (value: unknown) => void;
@@ -83,7 +84,7 @@ export function registerMcpBridge(getWindow: () => BrowserWindow | null): void {
     running: Boolean(server),
     workspaceReady,
     port: server ? (server.address() as { port: number } | null)?.port ?? 0 : 0,
-    discoveryFile: DISCOVERY_FILE,
+    discoveryFile: discoveryFile(),
   }));
 
   token = randomBytes(24).toString('hex');
@@ -140,9 +141,9 @@ export function registerMcpBridge(getWindow: () => BrowserWindow | null): void {
   server.listen(0, '127.0.0.1', () => {
     const port = (server?.address() as { port: number } | null)?.port ?? 0;
     try {
-      mkdirSync(DISCOVERY_DIR, { recursive: true });
+      mkdirSync(projectsRoot(), { recursive: true });
       writeFileSync(
-        DISCOVERY_FILE,
+        discoveryFile(),
         `${JSON.stringify({ port, token, pid: process.pid, startedAt: new Date().toISOString() }, null, 2)}\n`,
         { mode: 0o600 },
       );
@@ -167,7 +168,7 @@ export function stopMcpBridge(): void {
   server?.close();
   server = null;
   try {
-    rmSync(DISCOVERY_FILE, { force: true });
+    rmSync(discoveryFile(), { force: true });
   } catch {
     // The file is a convenience; leaving a stale one behind is harmless.
   }

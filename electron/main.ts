@@ -4,7 +4,6 @@ import { app, BrowserWindow, ipcMain, nativeImage, protocol, powerMonitor } from
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
 import crypto from 'node:crypto';
 import { Readable } from 'node:stream';
 import {
@@ -14,6 +13,7 @@ import {
   recoverManagedWindowsFromSleep,
 } from './window.js';
 import { registerProjectHandlers } from './ipc/project.js';
+import { projectsRoot } from './db/database.js';
 import { registerMcpBridge, stopMcpBridge } from './ipc/mcp-bridge.js';
 import { registerWorkflowHandlers } from './ipc/workflows.js';
 import { registerHiggsfieldHandlers } from './ipc/higgsfield.js';
@@ -266,7 +266,7 @@ function toFsPathFromLocalMediaUrl(requestUrl: string): string | null {
 
 async function migrateLegacyData(): Promise<void> {
   const legacyPath = path.join(process.cwd(), '.data', 'dev', 'project.json');
-  const cingenDir = path.join(os.homedir(), 'Documents', 'CINEGEN');
+  const cingenDir = projectsRoot();
   const indexPath = path.join(cingenDir, 'projects.json');
 
   try {

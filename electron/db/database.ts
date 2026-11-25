@@ -10,8 +10,31 @@ import { SCHEMA_SQL, INDEXES_SQL } from './schema.js';
 // Helper exports
 // ---------------------------------------------------------------------------
 
+let cachedProjectsRoot: string | null = null;
+
+/**
+ * Root folder for all projects. Normally ~/Documents/CINEGEN. On machines
+ * where Documents is locked down (read-only), fall back to ~/CINEGEN so
+ * project creation still works. Resolved once, then cached.
+ */
 export function projectsRoot(): string {
-  return path.join(os.homedir(), 'Documents', 'CINEGEN');
+  if (cachedProjectsRoot) return cachedProjectsRoot;
+  const docs = path.join(os.homedir(), 'Documents', 'CINEGEN');
+  try {
+    fs.mkdirSync(docs, { recursive: true });
+    fs.accessSync(docs, fs.constants.W_OK);
+    cachedProjectsRoot = docs;
+  } catch {
+    const fallback = path.join(os.homedir(), 'CINEGEN');
+    try {
+      fs.mkdirSync(fallback, { recursive: true });
+    } catch {
+      // Downstream writes will surface the real error.
+    }
+    console.warn(`[db] ${docs} is not writable; using ${fallback}`);
+    cachedProjectsRoot = fallback;
+  }
+  return cachedProjectsRoot;
 }
 
 export function projectDir(id: string): string {
