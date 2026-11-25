@@ -185,6 +185,7 @@ Renders the timeline to MP4 using FFmpeg.
 
 - **Node.js 18+**
 - **macOS 10.15+** (required for the native AVFoundation module)
+- **Linux** — supported for local development without the AVFoundation module (see [Linux development](#linux-development))
 - **Python 3.10+** (optional — only needed for local model runners)
 
 ### Installation
@@ -205,6 +206,15 @@ npm run dev
 This builds the native AVFoundation module and starts the Vite dev server with Electron. The app opens automatically.
 
 Development uses `http://localhost:5173` and keeps its browser session in `CineGen/dev-browser-session` inside the system application-support folder. Sign in to Cloud once in the dev app's project picker; that session is reused after restarting dev. The installed app and your regular browser have separate sign-ins. If port 5173 is already in use, stop the other dev server before starting again.
+
+### Linux development
+
+Linux runs the same Electron app in dev; the macOS-only pieces skip automatically.
+
+- **Native module** — `npm run build:native` prints `[build-native-avf] skipping: macOS only` and exits on Linux, so there is no AVFoundation binding and no hardware-accelerated playback. Viewers render in software.
+- **better-sqlite3 ABI** — a plain `npm install` compiles the SQLite binding for Node's ABI, and Electron fails to load it with `ERR_DLOPEN_FAILED` ("Module did not self-register"), which kills project creation. `npm run dev` and `npm run build` run `scripts/rebuild-sqlite-electron.mjs` first (commit 28f086f): the script probes `require('better-sqlite3')` under the installed Electron and rebuilds with `npm rebuild better-sqlite3 --runtime=electron` only when the probe fails. Run it on its own with `npm run build:sqlite`. When no prebuilt binary matches, the rebuild compiles from source and needs `python3`, `make`, and `g++`.
+- **npm registry mirror** — machines whose npm defaults to a mirror (e.g. the HarmonyOS registry) may be missing packages such as `zustand`; install against the canonical registry: `npm ci --registry=https://registry.npmjs.org`.
+- **Read-only `~/Documents`** — projects live in `~/Documents/CINEGEN` by default. `projectsRoot()` probes writability at startup and falls back to `~/CINEGEN` when Documents is locked down (mode 555), logging `[db] ... is not writable; using ...` — project creation no longer hits `EACCES`.
 
 ### Cloud media previews
 
@@ -233,6 +243,7 @@ The packaged output goes to the `release/` directory.
 | Command | Description |
 |---------|-------------|
 | `npm run dev` | Build native module + start dev server |
+| `npm run build:sqlite` | Probe and rebuild better-sqlite3 for the Electron ABI (runs inside `dev` and `build`) |
 | `npm run build` | Production build |
 | `npm run build:native` | Rebuild the AVFoundation native module |
 | `npm run preview` | Build and launch the packaged app |
